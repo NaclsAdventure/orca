@@ -26,14 +26,21 @@ describe('bound bot review target renderer delivery helper', () => {
   })
 
   it('delivers notes via preload bridge and reports success or failure cleanly', async () => {
+    const expectedTarget = {
+      bot: 'CodeBot',
+      itemNumber: 42,
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    }
     const ok = await deliverNotesToBoundBotTarget({
       worktreePath: '/ws/review',
       prompt: '  Line 10: rename variable  ',
+      expectedTarget,
       api: {
         sendNotes: async (req) => {
           expect(req).toEqual({
             worktreePath: '/ws/review',
-            formattedNotes: 'Line 10: rename variable'
+            formattedNotes: 'Line 10: rename variable',
+            expectedTarget
           })
           return {
             ok: true,

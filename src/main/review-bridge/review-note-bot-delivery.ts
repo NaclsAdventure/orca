@@ -4,7 +4,8 @@ import { errorMessage } from '#shared/errors/error-message'
 import type {
   ReviewNoteSendRequest,
   ReviewNoteSendResult,
-  ReviewNoteTarget
+  ReviewNoteTarget,
+  ReviewNoteTargetSnapshot
 } from '#shared/review-bridge/review-note-target-contract'
 import { readReviewNoteTarget } from '#shared/review-bridge/review-note-target-store'
 import { botHomeMailSession, botMailSession } from '../bots/chats/bot-mail-chat'
@@ -26,25 +27,59 @@ function matchBot(bots: readonly Bot[], selector: string): Bot | undefined {
   )
 }
 
+function targetMatchesExpected(
+  actual: ReviewNoteTarget,
+  expected: ReviewNoteTargetSnapshot
+): boolean {
+  return (
+    actual.bot === expected.bot &&
+    actual.chatId === expected.chatId &&
+    actual.itemNumber === expected.itemNumber &&
+    actual.updatedAt === expected.updatedAt
+  )
+}
+
+type SessionResolution =
+  | { ok: true; sessionId: string }
+  | { ok: false; code: 'item_mismatch'; message: string }
+
 async function resolveTargetSessionId(
   runtime: OrcaRuntimeService,
   bot: Bot,
   target: ReviewNoteTarget,
   deps: Required<Pick<ReviewNoteDeliveryDeps, 'resolveBotMailSession' | 'resolveBotHomeSession'>>
-): Promise<string> {
+): Promise<SessionResolution> {
   if (target.chatId) {
-    return deps.resolveBotMailSession(runtime, bot, target.chatId)
+    return { ok: true, sessionId: await deps.resolveBotMailSession(runtime, bot, target.chatId) }
   }
   if (target.itemNumber !== undefined) {
-    const item = await runtime.parts.bots.botItems
-      .store()
-      .byNumber(target.itemNumber)
-      .catch(() => null)
-    if (item && item.ownerBotId === bot.id && item.chatId) {
-      return deps.resolveBotMailSession(runtime, bot, item.chatId)
+    let item: { ownerBotId: string; chatId: string } | null
+    try {
+      item = await runtime.parts.bots.botItems.store().byNumber(target.itemNumber)
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'item_mismatch',
+        message: `Could not verify bound item #${target.itemNumber}: ${errorMessage(error)}`
+      }
     }
+    if (!item) {
+      return {
+        ok: false,
+        code: 'item_mismatch',
+        message: `Bound item #${target.itemNumber} was not found; refusing to fall back to Home Chat.`
+      }
+    }
+    if (item.ownerBotId !== bot.id || !item.chatId) {
+      return {
+        ok: false,
+        code: 'item_mismatch',
+        message: `Bound item #${target.itemNumber} does not belong to bot "${bot.name}"; refusing to misdeliver.`
+      }
+    }
+    return { ok: true, sessionId: await deps.resolveBotMailSession(runtime, bot, item.chatId) }
   }
-  return deps.resolveBotHomeSession(runtime, bot)
+  return { ok: true, sessionId: await deps.resolveBotHomeSession(runtime, bot) }
 }
 
 /** Directly deliver formatted Diff review notes to the bound Bot session via Orca orchestration mail. */
@@ -73,6 +108,13 @@ export async function sendReviewNotesToBotTarget(
       message: 'No review target bot is bound to this workspace.'
     }
   }
+  if (request.expectedTarget && !targetMatchesExpected(target, request.expectedTarget)) {
+    return {
+      ok: false,
+      code: 'target_changed',
+      message: 'The bound review target changed on disk. Reopen the Send menu and try again.'
+    }
+  }
   const bot = matchBot(runtime.parts.bots.records.list(), target.bot)
   if (!bot) {
     return {
@@ -82,10 +124,14 @@ export async function sendReviewNotesToBotTarget(
     }
   }
   try {
-    const sessionId = await resolveTargetSessionId(runtime, bot, target, {
+    const resolved = await resolveTargetSessionId(runtime, bot, target, {
       resolveBotMailSession: deps.resolveBotMailSession ?? botMailSession,
       resolveBotHomeSession: deps.resolveBotHomeSession ?? botHomeMailSession
     })
+    if (!resolved.ok) {
+      return resolved
+    }
+    const { sessionId } = resolved
     const db = runtime.parts.orchestration.getOrchestrationDb()
     const messageId = `msg_review_notes_${randomUUID()}`
     const to = `orca_session_id:${sessionId}`

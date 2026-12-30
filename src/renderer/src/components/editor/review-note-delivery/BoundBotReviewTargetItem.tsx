@@ -82,7 +82,7 @@ export function BoundBotReviewTargetItem({
   )
 
   const handleSend = (): void => {
-    if (!prompt.trim() || disabled) {
+    if (disabled) {
       return
     }
     if (canSendPrompt && !canSendPrompt()) {
@@ -94,6 +94,12 @@ export function BoundBotReviewTargetItem({
     const sending = deliverNotesToBoundBotTarget({
       worktreePath,
       prompt,
+      expectedTarget: {
+        bot: target.bot,
+        chatId: target.chatId,
+        itemNumber: target.itemNumber,
+        updatedAt: target.updatedAt
+      },
       api: window.api.reviewBridge
     }).then((outcome) => {
       if (outcome.ok) {
@@ -113,7 +119,7 @@ export function BoundBotReviewTargetItem({
 
   return (
     <DropdownMenuItem
-      disabled={disabled || !prompt.trim()}
+      disabled={disabled}
       onSelect={handleSend}
       title={primary}
       className="min-w-[240px] gap-2 rounded-[7px] px-2 py-1.5 text-[12px] leading-5 font-medium"

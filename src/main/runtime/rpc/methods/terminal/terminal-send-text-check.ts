@@ -2,6 +2,7 @@ import type { z } from 'zod'
 import { runKeyedSerializedOperation } from '#shared/concurrency/keyed-serialized-operations'
 import type { TerminalSend } from '#shared/rpc-contract/terminal/terminal-unary-params'
 import { assertLegacyAiVaultResumeCommandAllowed } from '../../../../ai-vault/structured-sessions/structured-session-ownership'
+import { assertP4TerminalCommandAllowed } from '../../../../p4-guard/p4-terminal-command-guard'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
 import { assertTerminalSendTextsWithinLimit } from './terminal-send-pre-wake-refusal'
 
@@ -14,13 +15,16 @@ export function assertTerminalSendTextsAllowed(
 ): Promise<void> {
   const check = async (): Promise<void> => {
     await assertTerminalSendTextsWithinLimit(params)
+    const resolveScope = () =>
+      runtime.parts.resume.resolveTerminalResumeScopeForHandle(params.terminal)
     for (const text of [params.text, params.resolvedLaunchDraft?.text]) {
       if (text) {
         await assertLegacyAiVaultResumeCommandAllowed(
           text,
           () => runtime.parts.chatHost.ensureStructuredAgentSessionHost(),
-          () => runtime.parts.resume.resolveTerminalResumeScopeForHandle(params.terminal)
+          resolveScope
         )
+        await assertP4TerminalCommandAllowed(text, resolveScope)
       }
     }
   }

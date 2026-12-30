@@ -1,6 +1,5 @@
 import { runProcess } from '@orca/process-host'
 import { errorMessage } from '#shared/errors/error-message'
-import { evaluateP4ArgvGuard } from '#shared/p4-guard/p4-command-guard'
 import { RuntimeClientError } from '../runtime/connection/types'
 
 const P4_TIMEOUT_MS = 30_000
@@ -79,12 +78,6 @@ export async function createP4Changelist(
   description: string,
   runP4: P4ChangeRunner = defaultRunP4Change
 ): Promise<{ ok: true; cl: string }> {
-  const verdict = evaluateP4ArgvGuard('p4', ['-d', worktreeRoot, 'change', '-i'], {
-    isP4Workspace: true
-  })
-  if (!verdict.allowed) {
-    throw new RuntimeClientError('invalid_argument', verdict.reason, { code: verdict.code })
-  }
   const stdin = buildP4ChangeForm(description)
   const result = await runP4({ worktreeRoot, stdin })
   if (result.exitCode !== 0) {

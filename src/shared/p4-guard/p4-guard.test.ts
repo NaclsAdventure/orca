@@ -7,7 +7,7 @@ import {
   evaluateP4ArgvGuard,
   evaluateP4CommandGuard
 } from './p4-command-guard'
-import { isP4Workspace, type VcsCommandRunner } from './p4-workspace-detect'
+import { detectWorkspaceVcs, isP4Workspace, type VcsCommandRunner } from './p4-workspace-detect'
 
 let root = ''
 
@@ -44,12 +44,18 @@ describe('Perforce command safety guard & workspace detection', () => {
     expect(await isP4Workspace(root, runner)).toBe(false)
   })
 
-  it('blocks git commands including chained and wrapped invocations inside P4 workspaces', () => {
+  it('blocks git commands including value-taking wrapper options and nested shell invocations', () => {
     for (const cmd of [
       'git status',
       'p4 info && git diff',
       'echo ok; /usr/bin/git log -1',
-      'env FOO=1 C:\\Git\\bin\\git.exe status'
+      'env FOO=1 C:\\Git\\bin\\git.exe status',
+      'env -u GIT_DIR git status',
+      'env -C /tmp git diff',
+      'sudo -u build git log -1',
+      'timeout -s KILL 10 git status',
+      'cmd /d /s /c "git status"',
+      'bash -c "p4 info && git status"'
     ]) {
       expect(evaluateP4CommandGuard({ command: cmd, isP4Workspace: true })).toMatchObject({
         allowed: false,
@@ -59,6 +65,41 @@ describe('Perforce command safety guard & workspace detection', () => {
     expect(evaluateP4CommandGuard({ command: 'git status', isP4Workspace: false })).toEqual({
       allowed: true
     })
+  })
+
+  it('distinguishes abnormal p4 info failure as unknown and still blocks p4 submit', async () => {
+    const failedRunner: VcsCommandRunner = async () => ({
+      exitCode: 124,
+      stdout: '',
+      stderr: 'p4 timed out',
+      timedOut: true
+    })
+    const detected = await detectWorkspaceVcs(root, 'auto', failedRunner)
+    expect(detected).toEqual({ vcs: 'unknown', probeError: 'p4 timed out' })
+
+    expect(
+      evaluateP4CommandGuard({
+        command: 'p4 submit -c 1042',
+        isP4Workspace: false,
+        vcs: 'unknown'
+      })
+    ).toMatchObject({ allowed: false, code: 'p4_no_unauthorized_submit' })
+
+    expect(
+      evaluateP4CommandGuard({
+        command: 'p4 info',
+        isP4Workspace: false,
+        vcs: 'unknown'
+      })
+    ).toMatchObject({ allowed: true, warning: expect.stringContaining('vcs=unknown') })
+
+    const missingP4: VcsCommandRunner = async () => ({
+      exitCode: 1,
+      stdout: '',
+      stderr: 'spawn p4 ENOENT',
+      spawnErrorCode: 'ENOENT'
+    })
+    expect(await detectWorkspaceVcs(root, 'auto', missingP4)).toEqual({ vcs: 'none' })
   })
 
   it('blocks unauthorized p4 submit and allows only when explicitly authorized', () => {
@@ -85,7 +126,8 @@ describe('Perforce command safety guard & workspace detection', () => {
       'p4 move src/a.cpp src/b.cpp',
       'p4 reconcile',
       'p4 edit -c default src/main.cpp',
-      'p4 -c ws_client edit src/main.cpp'
+      'p4 -c ws_client edit src/main.cpp',
+      'p4 -d /ws -u alice -c 123 edit src/main.cpp'
     ]) {
       expect(evaluateP4CommandGuard({ command: blocked, isP4Workspace: true })).toMatchObject({
         allowed: false,
@@ -102,6 +144,7 @@ describe('Perforce command safety guard & workspace detection', () => {
       'p4 change -i',
       'p4 edit -c 1042 src/main.cpp',
       'p4 -d "D:\\My WS" -c ws_client add -c 9001 src/new.h',
+      'p4 -d /ws -u alice -c 123 edit -c 456 src/main.cpp',
       'p4 reconcile -c1042 ./Source/...'
     ]) {
       expect(evaluateP4CommandGuard({ command: allowed, isP4Workspace: true })).toEqual({

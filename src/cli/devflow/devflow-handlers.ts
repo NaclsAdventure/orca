@@ -1,5 +1,5 @@
 import { evaluateP4CommandGuard } from '#shared/p4-guard/p4-command-guard'
-import { isP4Workspace } from '#shared/p4-guard/p4-workspace-detect'
+import { detectWorkspaceVcs } from '#shared/p4-guard/p4-workspace-detect'
 import {
   clearReviewNoteTarget,
   readReviewNoteTarget,
@@ -168,11 +168,13 @@ export const DEVFLOW_HANDLERS: Record<string, CommandHandler> = {
     )
     const command = getRequiredStringFlag(flags, 'command')
     const allowSubmit = flags.has('allow-submit')
-    const p4 = await isP4Workspace(worktreeRoot)
+    const detected = await detectWorkspaceVcs(worktreeRoot, 'auto')
+    const p4 = detected.vcs === 'p4'
     const verdict = evaluateP4CommandGuard({
       command,
       cwd: worktreeRoot,
       isP4Workspace: p4,
+      vcs: detected.vcs,
       allowSubmit
     })
     if (!verdict.allowed) {
@@ -181,14 +183,16 @@ export const DEVFLOW_HANDLERS: Record<string, CommandHandler> = {
     const payload = {
       ok: verdict.allowed,
       worktree: worktreeRoot,
+      vcs: detected.vcs,
       isP4Workspace: p4,
+      ...(detected.probeError ? { probeError: detected.probeError } : {}),
       ...verdict
     }
     console.log(
       json
         ? JSON.stringify(payload)
         : verdict.allowed
-          ? `ALLOWED (isP4Workspace=${p4})`
+          ? `ALLOWED (vcs=${detected.vcs}${detected.probeError ? `, probeError=${detected.probeError}` : ''})`
           : `BLOCKED [${verdict.code}]: ${verdict.reason}`
     )
   },

@@ -8,12 +8,14 @@ const VCS_TIMEOUT_MS = 20_000
 const VCS_MAX_BUFFER = 8 * 1024 * 1024
 
 export type WorkspaceVcsMode = 'auto' | 'git' | 'p4'
-export type DetectedWorkspaceVcs = 'git' | 'p4' | 'none'
+export type DetectedWorkspaceVcs = 'git' | 'p4' | 'none' | 'unknown'
 
 export type VcsCommandResult = {
   exitCode: number
   stdout: string
   stderr: string
+  timedOut?: boolean
+  spawnErrorCode?: string
 }
 
 export type VcsCommandRunner = (
@@ -27,6 +29,12 @@ export type P4WorkspaceInfo = {
   client: string | null
   clientRoot: string | null
   serverAddress: string | null
+}
+
+export type WorkspaceVcsDetection = {
+  vcs: DetectedWorkspaceVcs
+  p4Info?: P4WorkspaceInfo
+  probeError?: string
 }
 
 function normalizePathKey(filePath: string): string {
@@ -79,13 +87,19 @@ export async function defaultVcsCommandRunner(
     return {
       exitCode: result.timedOut ? 124 : (result.code ?? 1),
       stdout: result.stdout,
-      stderr: result.timedOut ? `${command} timed out` : result.stderr
+      stderr: result.timedOut ? `${command} timed out` : result.stderr,
+      ...(result.timedOut ? { timedOut: true } : {})
     }
   } catch (error) {
+    const spawnErrorCode =
+      error instanceof Error && 'code' in error && typeof error.code === 'string'
+        ? error.code
+        : undefined
     return {
       exitCode: 1,
       stdout: '',
-      stderr: errorMessage(error)
+      stderr: errorMessage(error),
+      ...(spawnErrorCode ? { spawnErrorCode } : {})
     }
   }
 }
@@ -143,12 +157,21 @@ export function parseP4Info(stdout: string): P4WorkspaceInfo {
   }
 }
 
-/** Single-source-of-truth VCS detection supporting Perforce workspaces nested inside ancestor Git repos. */
+function isMissingBinaryResult(res: VcsCommandResult): boolean {
+  return (
+    res.spawnErrorCode === 'ENOENT' ||
+    /\bENOENT\b|not recognized as an internal or external command|command not found|no such file or directory/i.test(
+      res.stderr
+    )
+  )
+}
+
+/** Single-source-of-truth VCS detection distinguishing `git`, `p4`, `none`, and abnormal `unknown` probe failures. */
 export async function detectWorkspaceVcs(
   worktreeRoot: string,
   requested: WorkspaceVcsMode = 'auto',
   runner: VcsCommandRunner = defaultVcsCommandRunner
-): Promise<{ vcs: DetectedWorkspaceVcs; p4Info?: P4WorkspaceInfo }> {
+): Promise<WorkspaceVcsDetection> {
   if (requested === 'git') {
     return { vcs: 'git' }
   }
@@ -183,8 +206,14 @@ export async function detectWorkspaceVcs(
     if (inP4Root || (hasClient && info.clientRoot === null)) {
       return { vcs: 'p4', p4Info: info }
     }
+    return { vcs: 'none' }
   }
-  return nearestGitRoot !== null ? { vcs: 'git' } : { vcs: 'none' }
+  if (isMissingBinaryResult(infoRes)) {
+    return nearestGitRoot !== null ? { vcs: 'git' } : { vcs: 'none' }
+  }
+  const detail =
+    (infoRes.stderr || infoRes.stdout).trim() || `p4 info exited with ${infoRes.exitCode}`
+  return { vcs: 'unknown', probeError: detail }
 }
 
 export async function isP4Workspace(

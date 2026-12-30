@@ -149,4 +149,66 @@ describe('sendReviewNotesToBotTarget', () => {
       )
     ).toMatchObject({ ok: false, code: 'bot_not_found' })
   })
+
+  it('refuses to silently fall back to Home Chat when bound itemNumber is missing or owned by another bot', async () => {
+    const { runtime, inserted, notified } = makeFakeRuntime({
+      itemByNumber: { 99: { ownerBotId: 'other-bot', chatId: 'other-chat' } }
+    })
+
+    const missing = await sendReviewNotesToBotTarget(
+      runtime,
+      { worktreePath: '/ws/review', formattedNotes: 'Note' },
+      {
+        readTarget: async () => ({
+          bot: 'ReviewBot',
+          itemNumber: 404,
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }),
+        resolveBotHomeSession: async () => 'home-session'
+      }
+    )
+    expect(missing).toMatchObject({ ok: false, code: 'item_mismatch' })
+
+    const wrongOwner = await sendReviewNotesToBotTarget(
+      runtime,
+      { worktreePath: '/ws/review', formattedNotes: 'Note' },
+      {
+        readTarget: async () => ({
+          bot: 'ReviewBot',
+          itemNumber: 99,
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }),
+        resolveBotHomeSession: async () => 'home-session'
+      }
+    )
+    expect(wrongOwner).toMatchObject({ ok: false, code: 'item_mismatch' })
+    expect(inserted).toHaveLength(0)
+    expect(notified).toHaveLength(0)
+  })
+
+  it('rejects delivery with target_changed when on-disk binding mutated after the menu snapshot', async () => {
+    const { runtime, inserted, notified } = makeFakeRuntime()
+    const res = await sendReviewNotesToBotTarget(
+      runtime,
+      {
+        worktreePath: '/ws/review',
+        formattedNotes: 'Note',
+        expectedTarget: {
+          bot: 'ReviewBot',
+          itemNumber: 7,
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }
+      },
+      {
+        readTarget: async () => ({
+          bot: 'ReviewBot',
+          itemNumber: 8,
+          updatedAt: '2026-01-02T00:00:00.000Z'
+        })
+      }
+    )
+    expect(res).toMatchObject({ ok: false, code: 'target_changed' })
+    expect(inserted).toHaveLength(0)
+    expect(notified).toHaveLength(0)
+  })
 })

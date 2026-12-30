@@ -7,6 +7,22 @@ import {
 import { readReviewNoteTarget } from '#shared/review-bridge/review-note-target-store'
 import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 
+function isExpectedTarget(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  return (
+    'bot' in value &&
+    typeof value.bot === 'string' &&
+    'updatedAt' in value &&
+    typeof value.updatedAt === 'string' &&
+    (!('chatId' in value) || value.chatId === undefined || typeof value.chatId === 'string') &&
+    (!('itemNumber' in value) ||
+      value.itemNumber === undefined ||
+      typeof value.itemNumber === 'number')
+  )
+}
+
 function isSendRequest(value: unknown): value is ReviewNoteSendRequest {
   return (
     typeof value === 'object' &&
@@ -14,7 +30,10 @@ function isSendRequest(value: unknown): value is ReviewNoteSendRequest {
     'worktreePath' in value &&
     typeof value.worktreePath === 'string' &&
     'formattedNotes' in value &&
-    typeof value.formattedNotes === 'string'
+    typeof value.formattedNotes === 'string' &&
+    (!('expectedTarget' in value) ||
+      value.expectedTarget === undefined ||
+      isExpectedTarget(value.expectedTarget))
   )
 }
 

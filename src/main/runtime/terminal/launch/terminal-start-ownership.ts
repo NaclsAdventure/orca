@@ -5,14 +5,16 @@ import {
   assertLegacyAiVaultResumeCommandAllowed,
   type ResumeCommandScopeInput
 } from '../../../ai-vault/structured-sessions/structured-session-ownership'
+import { assertP4TerminalCommandAllowed } from '../../../p4-guard/p4-terminal-command-guard'
 import type { StructuredChatHost } from '../../session-tabs/chat/structured-chat-host-contract'
 
-export function assertTerminalStartAllowed(
+export async function assertTerminalStartAllowed(
   chatHost: Pick<StructuredChatHost, 'ensureStructuredAgentSessionHost'>,
   command: string | readonly string[],
   saved?: { launchAgent?: string; resumeProviderSession?: unknown },
   scope?: ResumeCommandScopeInput
 ): Promise<void> {
+  await assertP4TerminalCommandAllowed(command, scope)
   // Saved restores have their own PTY admission. Metadata cannot exempt an unrelated command.
   const provider = saved?.launchAgent
   const session = normalizeAgentProviderSession(saved?.resumeProviderSession)
@@ -25,10 +27,10 @@ export function assertTerminalStartAllowed(
           (target === session.id || target === session.transcriptPath)
       )
     ) {
-      return Promise.resolve()
+      return
     }
   }
-  return assertLegacyAiVaultResumeCommandAllowed(
+  await assertLegacyAiVaultResumeCommandAllowed(
     command,
     () => chatHost.ensureStructuredAgentSessionHost(),
     scope

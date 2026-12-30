@@ -1,10 +1,12 @@
+import type { DetectedWorkspaceVcs } from './p4-workspace-detect'
+
 export type P4GuardRuleCode =
   | 'p4_no_git'
   | 'p4_no_unauthorized_submit'
   | 'p4_write_requires_numbered_cl'
 
 export type P4GuardVerdict =
-  | { allowed: true }
+  | { allowed: true; warning?: string }
   | {
       allowed: false
       code: P4GuardRuleCode
@@ -39,85 +41,68 @@ const P4_GLOBAL_VALUE_FLAGS = new Set([
   '-z'
 ])
 
-const SHELL_WRAPPERS = new Set(['env', 'command', 'nohup', 'nice', 'sudo'])
+// Wrapper options that consume the immediately following argument token.
+const WRAPPER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  env: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string', '-P', '-a', '--argv0']),
+  sudo: new Set(['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U']),
+  nice: new Set(['-n']),
+  timeout: new Set(['-k', '--kill-after', '-s', '--signal'])
+}
+
+const SHELL_WRAPPERS = new Set(['env', 'command', 'nohup', 'nice', 'sudo', 'timeout'])
+const POSIX_SUBSHELLS = new Set(['sh', 'bash', 'zsh', 'dash'])
+const POWERSHELL_BINARIES = new Set(['pwsh', 'powershell'])
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
 
-/** Split a shell command line into individual command segments across `;`, `&&`, `||`, `|`, `&`, `\n`. */
-function splitCommandSegments(command: string): string[] {
-  const segments: string[] = []
+type LexedSegment = {
+  text: string
+  tokens: string[]
+}
+
+/** Single-pass lexer that splits on shell separators and tokenizes with consistent quote/backslash semantics. */
+function lexCommandSegments(command: string): LexedSegment[] {
+  const segments: LexedSegment[] = []
+  let segmentStart = 0
+  let tokens: string[] = []
   let current = ''
+  let hasToken = false
   let quote: "'" | '"' | null = null
   let escaped = false
 
-  const flush = (): void => {
-    const trimmed = current.trim()
-    if (trimmed) {
-      segments.push(trimmed)
+  const flushToken = (): void => {
+    if (hasToken) {
+      tokens.push(current)
+      current = ''
+      hasToken = false
     }
-    current = ''
+  }
+
+  const flushSegment = (endIndex: number): void => {
+    flushToken()
+    const text = command.slice(segmentStart, endIndex).trim()
+    if (tokens.length > 0 && text) {
+      segments.push({ text, tokens })
+    }
+    tokens = []
   }
 
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i]!
     if (escaped) {
       current += ch
+      hasToken = true
       escaped = false
       continue
     }
     if (ch === '\\' && quote !== "'") {
-      current += ch
-      escaped = true
-      continue
-    }
-    if (quote) {
-      if (ch === quote) {
-        quote = null
-      }
-      current += ch
-      continue
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch
-      current += ch
-      continue
-    }
-    if (ch === ';' || ch === '\n' || ch === '\r') {
-      flush()
-      continue
-    }
-    if (ch === '&' || ch === '|') {
-      flush()
-      if (command[i + 1] === ch) {
-        i += 1
-      }
-      continue
-    }
-    current += ch
-  }
-  flush()
-  return segments
-}
-
-function tokenizeSegment(segment: string): string[] {
-  const tokens: string[] = []
-  let current = ''
-  let quote: "'" | '"' | null = null
-  let escaped = false
-
-  for (let i = 0; i < segment.length; i += 1) {
-    const ch = segment[i]!
-    if (escaped) {
-      current += ch
-      escaped = false
-      continue
-    }
-    if (ch === '\\' && quote !== "'") {
-      const next = segment[i + 1]
+      const next = command[i + 1]
       if (next === ' ' || next === '\t' || next === '"' || next === "'" || next === '\\') {
         escaped = true
+        hasToken = true
         continue
       }
       current += ch
+      hasToken = true
       continue
     }
     if (quote) {
@@ -126,25 +111,36 @@ function tokenizeSegment(segment: string): string[] {
       } else {
         current += ch
       }
+      hasToken = true
       continue
     }
     if (ch === "'" || ch === '"') {
       quote = ch
+      hasToken = true
+      continue
+    }
+    if (ch === ';' || ch === '\n' || ch === '\r') {
+      flushSegment(i)
+      segmentStart = i + 1
+      continue
+    }
+    if (ch === '&' || ch === '|') {
+      flushSegment(i)
+      if (command[i + 1] === ch) {
+        i += 1
+      }
+      segmentStart = i + 1
       continue
     }
     if (/\s/.test(ch)) {
-      if (current.length > 0) {
-        tokens.push(current)
-        current = ''
-      }
+      flushToken()
       continue
     }
     current += ch
+    hasToken = true
   }
-  if (current.length > 0) {
-    tokens.push(current)
-  }
-  return tokens
+  flushSegment(command.length)
+  return segments
 }
 
 function executableBaseName(token: string): string {
@@ -164,27 +160,69 @@ function stripLeadingWrappers(tokens: readonly string[]): string[] {
       continue
     }
     const base = executableBaseName(token)
-    if (SHELL_WRAPPERS.has(base)) {
-      index += 1
-      while (index < tokens.length && tokens[index]!.startsWith('-')) {
-        index += 1
-      }
-      continue
+    if (!SHELL_WRAPPERS.has(base)) {
+      break
     }
-    if (base === 'timeout') {
+    const valueFlags = WRAPPER_VALUE_FLAGS[base]
+    index += 1
+    while (index < tokens.length) {
+      const flag = tokens[index]!
+      if (flag === '--') {
+        index += 1
+        break
+      }
+      if (!flag.startsWith('-')) {
+        break
+      }
       index += 1
-      while (index < tokens.length && tokens[index]!.startsWith('-')) {
+      // Consume the separate value operand for known value-taking options (not `--opt=val`).
+      if (valueFlags?.has(flag) && !flag.includes('=') && index < tokens.length) {
         index += 1
       }
-      // Skip the duration operand of `timeout <duration> <cmd>`.
-      if (index < tokens.length) {
-        index += 1
-      }
-      continue
     }
-    break
+    // `timeout <duration> <cmd>` has one positional duration operand before the wrapped command.
+    if (base === 'timeout' && index < tokens.length) {
+      index += 1
+    }
   }
   return tokens.slice(index)
+}
+
+/** Extract nested command strings passed to `cmd /c ...`, `sh -c ...`, or `pwsh -Command ...`. */
+function extractNestedShellCommand(exe: string, args: readonly string[]): string | null {
+  if (exe === 'cmd') {
+    for (let i = 0; i < args.length; i += 1) {
+      const lower = args[i]!.toLowerCase()
+      if (lower === '/c' || lower === '/k') {
+        const rest = args.slice(i + 1)
+        return rest.length === 1 ? rest[0]! : rest.join(' ')
+      }
+    }
+    return null
+  }
+  if (POSIX_SUBSHELLS.has(exe)) {
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i]!
+      if (arg === '--') {
+        break
+      }
+      if (arg === '-c' || arg === '-lc' || arg === '-cl') {
+        return args[i + 1] ?? null
+      }
+    }
+    return null
+  }
+  if (POWERSHELL_BINARIES.has(exe)) {
+    for (let i = 0; i < args.length; i += 1) {
+      const lower = args[i]!.toLowerCase()
+      if (lower === '-c' || lower === '-command') {
+        const rest = args.slice(i + 1)
+        return rest.length === 1 ? rest[0]! : rest.join(' ')
+      }
+    }
+    return null
+  }
+  return null
 }
 
 function extractP4Subcommand(
@@ -204,7 +242,6 @@ function extractP4Subcommand(
       i += 2
       continue
     }
-    // Compact form like `-ztag`, `-cclient`, `-d/path`, or boolean flags like `-s`, `-q`.
     i += 1
   }
   if (i < args.length) {
@@ -224,30 +261,48 @@ function hasNumberedClFlag(subArgs: readonly string[]): boolean {
       return typeof next === 'string' && /^\d+$/.test(next)
     }
     if (arg.startsWith('-c') && arg.length > 2) {
-      const inline = arg.slice(2)
-      return /^\d+$/.test(inline)
+      return /^\d+$/.test(arg.slice(2))
     }
   }
   return false
 }
 
+type GuardScope = 'p4' | 'unknown'
+
 function evaluateTokens(
   tokens: readonly string[],
   matchedSegment: string,
-  allowSubmit: boolean
+  allowSubmit: boolean,
+  scope: GuardScope,
+  depth = 0
 ): P4GuardVerdict {
   const stripped = stripLeadingWrappers(tokens)
   if (stripped.length === 0) {
     return { allowed: true }
   }
   const exe = executableBaseName(stripped[0]!)
-  if (exe === 'git') {
-    return {
-      allowed: false,
-      code: 'p4_no_git',
-      reason: 'Git commands are forbidden inside a Perforce workspace.',
-      matchedSegment
+  if (depth < 3) {
+    const nested = extractNestedShellCommand(exe, stripped.slice(1))
+    if (nested) {
+      for (const seg of lexCommandSegments(nested)) {
+        const verdict = evaluateTokens(seg.tokens, seg.text, allowSubmit, scope, depth + 1)
+        if (!verdict.allowed) {
+          return verdict
+        }
+      }
+      return { allowed: true }
     }
+  }
+  if (exe === 'git') {
+    if (scope === 'p4') {
+      return {
+        allowed: false,
+        code: 'p4_no_git',
+        reason: 'Git commands are forbidden inside a Perforce workspace.',
+        matchedSegment
+      }
+    }
+    return { allowed: true }
   }
   if (exe !== 'p4') {
     return { allowed: true }
@@ -264,7 +319,11 @@ function evaluateTokens(
       matchedSegment
     }
   }
-  if (P4_WRITE_SUBCOMMANDS.has(parsed.subcommand) && !hasNumberedClFlag(parsed.subArgs)) {
+  if (
+    scope === 'p4' &&
+    P4_WRITE_SUBCOMMANDS.has(parsed.subcommand) &&
+    !hasNumberedClFlag(parsed.subArgs)
+  ) {
     return {
       allowed: false,
       code: 'p4_write_requires_numbered_cl',
@@ -275,44 +334,56 @@ function evaluateTokens(
   return { allowed: true }
 }
 
-function evaluateSegment(segment: string, allowSubmit: boolean): P4GuardVerdict {
-  return evaluateTokens(tokenizeSegment(segment), segment, allowSubmit)
-}
-
 /** Guard an already-tokenized argv invocation (safe for Windows paths with spaces/backslashes). */
 export function evaluateP4ArgvGuard(
   program: string,
   args: readonly string[],
-  options: { isP4Workspace?: boolean; allowSubmit?: boolean } = {}
+  options: { isP4Workspace?: boolean; vcs?: DetectedWorkspaceVcs; allowSubmit?: boolean } = {}
 ): P4GuardVerdict {
-  if (options.isP4Workspace === false) {
+  const scope: GuardScope | null =
+    options.vcs === 'p4' || (options.vcs === undefined && options.isP4Workspace !== false)
+      ? 'p4'
+      : options.vcs === 'unknown'
+        ? 'unknown'
+        : null
+  if (!scope) {
     return { allowed: true }
   }
   return evaluateTokens(
     [program, ...args],
     [program, ...args].join(' '),
-    options.allowSubmit === true
+    options.allowSubmit === true,
+    scope
   )
 }
 
-/** Deterministic code-level safety guard for commands targeting a Perforce workspace. */
+/** Deterministic code-level safety guard for commands targeting a Perforce (or probe-uncertain `unknown`) workspace. */
 export function evaluateP4CommandGuard(input: {
   command: string
   cwd?: string
   isP4Workspace: boolean
+  vcs?: DetectedWorkspaceVcs
   allowSubmit?: boolean
 }): P4GuardVerdict {
-  if (!input.isP4Workspace) {
+  const scope: GuardScope | null =
+    input.vcs === 'p4' || input.isP4Workspace ? 'p4' : input.vcs === 'unknown' ? 'unknown' : null
+  if (!scope) {
     return { allowed: true }
   }
   const allowSubmit = input.allowSubmit === true
-  for (const segment of splitCommandSegments(input.command)) {
-    const verdict = evaluateSegment(segment, allowSubmit)
+  for (const segment of lexCommandSegments(input.command)) {
+    const verdict = evaluateTokens(segment.tokens, segment.text, allowSubmit, scope)
     if (!verdict.allowed) {
       return verdict
     }
   }
-  return { allowed: true }
+  return scope === 'unknown'
+    ? {
+        allowed: true,
+        warning:
+          'Perforce workspace probe failed (vcs=unknown); explicit p4 submit remains blocked.'
+      }
+    : { allowed: true }
 }
 
 /** Deterministic P4 hard-guard instruction injected automatically into workers launched in Perforce checkouts. */

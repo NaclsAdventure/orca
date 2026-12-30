@@ -13,9 +13,16 @@ export type ReviewNoteTarget = {
   updatedAt: string
 }
 
+export type ReviewNoteTargetSnapshot = Pick<
+  ReviewNoteTarget,
+  'bot' | 'chatId' | 'itemNumber' | 'updatedAt'
+>
+
 export type ReviewNoteSendRequest = {
   worktreePath: string
   formattedNotes: string
+  /** Snapshot displayed in the Send menu; main rejects delivery if disk binding changed. */
+  expectedTarget?: ReviewNoteTargetSnapshot
 }
 
 export type ReviewNoteSendResult =
@@ -31,6 +38,8 @@ export type ReviewNoteSendResult =
       ok: false
       code:
         | 'no_target'
+        | 'target_changed'
+        | 'item_mismatch'
         | 'runtime_unavailable'
         | 'bot_not_found'
         | 'empty_notes'

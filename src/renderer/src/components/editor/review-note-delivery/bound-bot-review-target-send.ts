@@ -1,6 +1,7 @@
 import type {
   ReviewNoteSendResult,
-  ReviewNoteTarget
+  ReviewNoteTarget,
+  ReviewNoteTargetSnapshot
 } from '#shared/review-bridge/review-note-target-contract'
 import { errorMessage } from '#shared/errors/error-message'
 import { translate } from '@/i18n/i18n'
@@ -14,6 +15,7 @@ export type BoundBotReviewSendOutcome =
 export async function deliverNotesToBoundBotTarget(args: {
   worktreePath: string
   prompt: string
+  expectedTarget?: ReviewNoteTargetSnapshot
   api: Pick<ReviewBridgeApi, 'sendNotes'> | undefined
 }): Promise<BoundBotReviewSendOutcome> {
   const trimmed = args.prompt.trim()
@@ -38,7 +40,8 @@ export async function deliverNotesToBoundBotTarget(args: {
   try {
     const result: ReviewNoteSendResult = await args.api.sendNotes({
       worktreePath: args.worktreePath,
-      formattedNotes: trimmed
+      formattedNotes: trimmed,
+      ...(args.expectedTarget ? { expectedTarget: args.expectedTarget } : {})
     })
     return result.ok
       ? { ok: true, botName: result.botName, messageId: result.messageId }

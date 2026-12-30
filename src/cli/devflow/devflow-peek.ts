@@ -317,10 +317,12 @@ export async function runDevflowPeek(
     ? await detectWorkspaceVcs(options.worktreeRoot, options.vcs, runner)
     : { vcs: fallbackVcs }
 
-  if (needsVcs && detected.vcs === 'none') {
+  if (needsVcs && (detected.vcs === 'none' || detected.vcs === 'unknown')) {
+    const detail = detected.probeError ? ` (${detected.probeError})` : ''
     throw new RuntimeClientError(
       'invalid_argument',
-      `Could not detect a Git or Perforce workspace at: ${options.worktreeRoot}`
+      `Could not detect a Git or Perforce workspace at: ${options.worktreeRoot}${detail}`,
+      { vcs: detected.vcs, ...(detected.probeError ? { probeError: detected.probeError } : {}) }
     )
   }
 
