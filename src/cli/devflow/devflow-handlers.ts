@@ -1,3 +1,10 @@
+import { evaluateP4CommandGuard } from '#shared/p4-guard/p4-command-guard'
+import { isP4Workspace } from '#shared/p4-guard/p4-workspace-detect'
+import {
+  clearReviewNoteTarget,
+  readReviewNoteTarget,
+  writeReviewNoteTarget
+} from '#shared/review-bridge/review-note-target-store'
 import { readTextOrFileFlag } from '../arguments/command-body-input'
 import {
   getOptionalPositiveIntegerFlag,
@@ -150,5 +157,96 @@ export const DEVFLOW_HANDLERS: Record<string, CommandHandler> = {
     const description = (await readTextOrFileFlag(flags, cwd, 'description', true)) ?? ''
     const result = await createP4Changelist(worktreeRoot, description)
     console.log(json ? JSON.stringify(result) : `Created Perforce changelist ${result.cl}`)
+  },
+
+  'devflow p4 guard-check': async (ctx) => {
+    const { flags, cwd, json } = ctx
+    const worktreeRoot = await resolveWorktreeDirectory(
+      getRequiredStringFlag(flags, 'worktree'),
+      cwd,
+      () => ctx.client
+    )
+    const command = getRequiredStringFlag(flags, 'command')
+    const allowSubmit = flags.has('allow-submit')
+    const p4 = await isP4Workspace(worktreeRoot)
+    const verdict = evaluateP4CommandGuard({
+      command,
+      cwd: worktreeRoot,
+      isP4Workspace: p4,
+      allowSubmit
+    })
+    if (!verdict.allowed) {
+      process.exitCode = 1
+    }
+    const payload = {
+      ok: verdict.allowed,
+      worktree: worktreeRoot,
+      isP4Workspace: p4,
+      ...verdict
+    }
+    console.log(
+      json
+        ? JSON.stringify(payload)
+        : verdict.allowed
+          ? `ALLOWED (isP4Workspace=${p4})`
+          : `BLOCKED [${verdict.code}]: ${verdict.reason}`
+    )
+  },
+
+  'devflow review-target set': async (ctx) => {
+    const { flags, cwd, json } = ctx
+    const worktreeRoot = await resolveWorktreeDirectory(
+      getRequiredStringFlag(flags, 'worktree'),
+      cwd,
+      () => ctx.client
+    )
+    const target = await writeReviewNoteTarget(worktreeRoot, {
+      bot: getRequiredStringFlag(flags, 'bot'),
+      chatId: getPresentNonBlankStringFlag(flags, 'chat'),
+      itemNumber: readOptionalStrictPositiveInt(flags, 'item'),
+      subject: getOptionalStringFlag(flags, 'subject')
+    })
+    const payload = { ok: true, worktree: worktreeRoot, target }
+    console.log(
+      json
+        ? JSON.stringify(payload)
+        : `Bound review target for ${worktreeRoot} -> bot:${target.bot}${target.itemNumber ? ` #${target.itemNumber}` : ''}`
+    )
+  },
+
+  'devflow review-target get': async (ctx) => {
+    const { flags, cwd, json } = ctx
+    const worktreeRoot = await resolveWorktreeDirectory(
+      getRequiredStringFlag(flags, 'worktree'),
+      cwd,
+      () => ctx.client
+    )
+    const target = await readReviewNoteTarget(worktreeRoot)
+    const payload = { ok: true, worktree: worktreeRoot, target }
+    console.log(
+      json
+        ? JSON.stringify(payload)
+        : target
+          ? `bot:${target.bot}${target.itemNumber ? ` #${target.itemNumber}` : ''}${target.chatId ? ` chat:${target.chatId}` : ''}`
+          : 'No review target bound.'
+    )
+  },
+
+  'devflow review-target clear': async (ctx) => {
+    const { flags, cwd, json } = ctx
+    const worktreeRoot = await resolveWorktreeDirectory(
+      getRequiredStringFlag(flags, 'worktree'),
+      cwd,
+      () => ctx.client
+    )
+    const cleared = await clearReviewNoteTarget(worktreeRoot)
+    const payload = { ok: true, worktree: worktreeRoot, cleared }
+    console.log(
+      json
+        ? JSON.stringify(payload)
+        : cleared
+          ? `Cleared review target for ${worktreeRoot}`
+          : 'No review target was bound.'
+    )
   }
 }

@@ -29,10 +29,39 @@ import {
 } from '../launch/worker-launch-preferences'
 import { appliedSavedArguments } from '../launch/worker-saved-arguments'
 import { recordWorkerLaunchObservation } from '../../../../../../orchestration/workers/launch/worker-launch-observation'
+import { LOCAL_EXECUTION_HOST_ID } from '#shared/execution-host/execution-host'
+import { buildP4WorkerGuardNote } from '#shared/p4-guard/p4-command-guard'
+import { isP4Workspace } from '#shared/p4-guard/p4-workspace-detect'
 import { resolveWorkerPlacementStartupPrompt } from '../launch/windows-worker-startup-prompt'
 
-/** Name only the two required fields so untyped worktree accessors cannot introduce any into unions. */
-type PlacedWorktree = { id: string; repoId: string }
+/** Name only the required fields plus optional local path metadata for P4 workspace guard detection. */
+type PlacedWorktree = {
+  id: string
+  repoId: string
+  path?: string
+  taskFolderRoot?: string
+  hostId?: string
+}
+
+async function resolveP4ExtraSpec(
+  worktree: PlacedWorktree | undefined
+): Promise<string | undefined> {
+  if (!worktree || (worktree.hostId && worktree.hostId !== LOCAL_EXECUTION_HOST_ID)) {
+    return undefined
+  }
+  const localPath = worktree.taskFolderRoot ?? worktree.path
+  if (!localPath) {
+    return undefined
+  }
+  return (await isP4Workspace(localPath).catch(() => false))
+    ? buildP4WorkerGuardNote(localPath)
+    : undefined
+}
+
+function joinExtraSpec(parts: readonly (string | undefined)[]): string | undefined {
+  const nonEmpty = parts.filter((part): part is string => Boolean(part))
+  return nonEmpty.length > 0 ? nonEmpty.join('\n\n') : undefined
+}
 
 export type WorkerAgentPlacement = {
   /** The mode that actually ran; a created worktree can settle it later than the caller could. */
@@ -97,6 +126,7 @@ export async function placeWorkerAgent(
   args: WorkerAgentPlacementArgs
 ): Promise<WorkerAgentPlacement> {
   const existing = args.creationTarget ? undefined : requirePlacement(args.resolvedWorktree)
+  const p4GuardNote = await resolveP4ExtraSpec(existing)
   if (existing && args.params.terminal) {
     args.effects.push({
       kind: 'terminal',
@@ -104,13 +134,17 @@ export async function placeWorkerAgent(
       action: 'reused',
       id: args.params.terminal
     })
+    if (p4GuardNote) {
+      args.db.dispatchBriefs.recordDispatchBriefContext(args.dispatchId, { extraSpec: p4GuardNote })
+    }
     return {
       mode: args.mode,
       launch: args.launch.receipt,
       worktree: existing,
       terminalHandle: args.params.terminal,
       structuredSession: null,
-      setupReceipt: EXISTING_WORKTREE_SETUP
+      setupReceipt: EXISTING_WORKTREE_SETUP,
+      ...(p4GuardNote ? { extraSpec: p4GuardNote } : {})
     }
   }
   const reopened =
@@ -123,6 +157,9 @@ export async function placeWorkerAgent(
       action: reopened.chat ? 'reused' : 'created',
       id: reopened.handle
     })
+    if (p4GuardNote) {
+      args.db.dispatchBriefs.recordDispatchBriefContext(args.dispatchId, { extraSpec: p4GuardNote })
+    }
     return {
       mode: args.mode,
       launch: reopened.chat ? chatWorkerReceipt(args, reopened.chatOptions) : args.launch.receipt,
@@ -130,12 +167,16 @@ export async function placeWorkerAgent(
       terminalHandle: reopened.handle,
       structuredSession: null,
       setupReceipt: EXISTING_WORKTREE_SETUP,
-      reopened
+      reopened,
+      ...(p4GuardNote ? { extraSpec: p4GuardNote } : {})
     }
   }
-  const extraSpec = reopened === null ? args.followUp?.earlierWork : undefined
+  const extraSpec = joinExtraSpec([
+    reopened === null ? args.followUp?.earlierWork : undefined,
+    p4GuardNote
+  ])
   if (extraSpec) {
-    // Persist before spawn so `orchestration brief` sees earlierWork immediately on fresh launch.
+    // Persist before spawn so `orchestration brief` sees earlierWork and P4 guard immediately on fresh launch.
     args.db.dispatchBriefs.recordDispatchBriefContext(args.dispatchId, { extraSpec })
   }
   const startupPrompt = await resolveWorkerPlacementStartupPrompt(args)

@@ -6,7 +6,11 @@ export const DEVFLOW_HANDLER_GROUP: HandlerGroup = {
     'devflow dispatch inspect',
     'devflow dispatch ensure',
     'devflow peek',
-    'devflow p4 create-cl'
+    'devflow p4 create-cl',
+    'devflow p4 guard-check',
+    'devflow review-target set',
+    'devflow review-target get',
+    'devflow review-target clear'
   ],
   load: async () => (await import('./devflow-handlers.js')).DEVFLOW_HANDLERS
 }

@@ -71,5 +71,38 @@ export const DEVFLOW_COMMAND_SPECS: CommandSpec[] = [
     notes: [
       'Writes a standard Change: new form as BOM-free UTF-8 bytes directly to `p4 -d <path> change -i` stdin.'
     ]
+  },
+  {
+    path: ['devflow', 'p4', 'guard-check'],
+    summary: 'Evaluate deterministic Perforce safety guard rules against a command',
+    usage:
+      'orca devflow p4 guard-check --worktree <path-or-selector> --command <cmd> [--allow-submit] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'worktree', 'command', 'allow-submit'],
+    booleanFlags: ['allow-submit'],
+    notes: [
+      'Exits 0 when allowed and non-zero when blocked (forbids git in P4 workspaces, unauthorized p4 submit, and p4 write commands without -c <CL>).'
+    ]
+  },
+  {
+    path: ['devflow', 'review-target', 'set'],
+    summary: 'Bind a workspace to a target bot session for direct Diff review note delivery',
+    usage:
+      'orca devflow review-target set --worktree <path-or-selector> --bot <name> [--chat <id>] [--item <n>] [--subject <text>] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'worktree', 'bot', 'chat', 'item', 'subject'],
+    notes: [
+      'Stores binding inside .git/.../info/orca-review-target.json (or ~/.orca/review-targets) without polluting git status or git diff.'
+    ]
+  },
+  {
+    path: ['devflow', 'review-target', 'get'],
+    summary: 'Show the bound bot review target for a workspace',
+    usage: 'orca devflow review-target get --worktree <path-or-selector> [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'worktree']
+  },
+  {
+    path: ['devflow', 'review-target', 'clear'],
+    summary: 'Remove the bound bot review target for a workspace',
+    usage: 'orca devflow review-target clear --worktree <path-or-selector> [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'worktree']
   }
 ]

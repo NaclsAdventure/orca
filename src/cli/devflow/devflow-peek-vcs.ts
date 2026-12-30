@@ -1,28 +1,18 @@
-import { existsSync, realpathSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { runProcess } from '@orca/process-host'
-import { errorMessage } from '#shared/errors/error-message'
+import {
+  defaultVcsCommandRunner,
+  detectWorkspaceVcs,
+  parseP4Info,
+  type DetectedWorkspaceVcs,
+  type P4WorkspaceInfo,
+  type VcsCommandRunner,
+  type WorkspaceVcsMode
+} from '#shared/p4-guard/p4-workspace-detect'
+import { evaluateP4ArgvGuard } from '#shared/p4-guard/p4-command-guard'
 import { RuntimeClientError } from '../runtime/connection/types'
-import { isPathWithinRoot } from './devflow-worktree-path'
 
-const VCS_TIMEOUT_MS = 20_000
-const VCS_MAX_BUFFER = 8 * 1024 * 1024
-
-export type PeekVcsMode = 'auto' | 'git' | 'p4'
-export type DetectedVcs = 'git' | 'p4' | 'none'
-
-export type VcsCommandResult = {
-  exitCode: number
-  stdout: string
-  stderr: string
-}
-
-export type VcsCommandRunner = (
-  command: 'git' | 'p4',
-  args: readonly string[],
-  cwd: string
-) => Promise<VcsCommandResult>
+export { defaultVcsCommandRunner, detectWorkspaceVcs, type VcsCommandRunner }
+export type PeekVcsMode = WorkspaceVcsMode
+export type DetectedVcs = DetectedWorkspaceVcs
 
 export type GitStatusEntry = {
   code: string
@@ -50,44 +40,12 @@ export type P4OpenedFile = {
 }
 
 export type P4PeekStatus = {
-  info: {
-    user: string | null
-    client: string | null
-    clientRoot: string | null
-    serverAddress: string | null
-  }
+  info: P4WorkspaceInfo
   totalOpened: number
   hasDefaultClPollution: boolean
   openedByCl: Record<string, P4OpenedFile[]>
   unresolvedCount: number
   unresolvedFiles: string[]
-}
-
-export async function defaultVcsCommandRunner(
-  command: 'git' | 'p4',
-  args: readonly string[],
-  cwd: string
-): Promise<VcsCommandResult> {
-  try {
-    const result = await runProcess({
-      program: command,
-      args,
-      cwd,
-      timeoutMs: VCS_TIMEOUT_MS,
-      maxOutputBytes: VCS_MAX_BUFFER
-    })
-    return {
-      exitCode: result.timedOut ? 124 : (result.code ?? 1),
-      stdout: result.stdout,
-      stderr: result.timedOut ? `${command} timed out` : result.stderr
-    }
-  } catch (error) {
-    return {
-      exitCode: 1,
-      stdout: '',
-      stderr: errorMessage(error)
-    }
-  }
 }
 
 export function parseVcsMode(raw: string | undefined): PeekVcsMode {
@@ -100,120 +58,18 @@ export function parseVcsMode(raw: string | undefined): PeekVcsMode {
   throw new RuntimeClientError('invalid_argument', '--vcs must be one of: auto, git, p4')
 }
 
-function normalizePathKey(dir: string): string {
-  const resolved = resolve(dir)
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
-}
-
-function resolveCanonicalDir(dir: string): string {
-  const resolved = resolve(dir)
-  try {
-    return realpathSync(resolved)
-  } catch {
-    return resolved
-  }
-}
-
-/** Find the nearest `.git` directory upward via filesystem only so `git` is never spawned in Perforce workspaces. */
-function findNearestGitRoot(worktreeRoot: string): string | null {
-  const resolvedRoot = resolveCanonicalDir(worktreeRoot)
-  let ceilingKey: string | null = null
-  try {
-    const tempRoot = realpathSync(tmpdir())
-    if (isPathWithinRoot(tempRoot, resolvedRoot)) {
-      ceilingKey = normalizePathKey(tempRoot)
-    }
-  } catch {
-    // Ignore unresolvable tmpdir.
-  }
-  const p4ConfigName = process.env.P4CONFIG?.trim() || '.p4config'
-  let current = resolvedRoot
-  while (true) {
-    if (existsSync(join(current, '.git'))) {
-      return current
-    }
-    if (existsSync(join(current, p4ConfigName))) {
-      return null
-    }
-    if (ceilingKey && normalizePathKey(current) === ceilingKey) {
-      return null
-    }
-    const parent = dirname(current)
-    if (parent === current) {
-      return null
-    }
-    current = parent
-  }
-}
-
-export function parseP4Info(stdout: string): P4PeekStatus['info'] {
-  const fields = new Map<string, string>()
-  for (const line of stdout.replace(/\r\n?/g, '\n').split('\n')) {
-    const colon = line.indexOf(':')
-    if (colon <= 0) {
-      continue
-    }
-    const key = line.slice(0, colon).trim().toLowerCase()
-    const value = line.slice(colon + 1).trim()
-    if (value) {
-      fields.set(key, value)
-    }
-  }
-  return {
-    user: fields.get('user name') ?? null,
-    client: fields.get('client name') ?? null,
-    clientRoot: fields.get('client root') ?? null,
-    serverAddress: fields.get('server address') ?? null
-  }
-}
-
-export async function detectWorkspaceVcs(
-  worktreeRoot: string,
-  requested: PeekVcsMode,
-  runner: VcsCommandRunner = defaultVcsCommandRunner
-): Promise<{ vcs: DetectedVcs; p4Info?: P4PeekStatus['info'] }> {
-  if (requested === 'git') {
-    return { vcs: 'git' }
-  }
-  if (requested === 'p4') {
-    return { vcs: 'p4' }
-  }
-  const resolvedWorktree = resolveCanonicalDir(worktreeRoot)
-  const nearestGitRoot = findNearestGitRoot(resolvedWorktree)
-  if (
-    nearestGitRoot !== null &&
-    normalizePathKey(nearestGitRoot) === normalizePathKey(resolvedWorktree)
-  ) {
-    return { vcs: 'git' }
-  }
-  const infoRes = await runner('p4', ['-d', worktreeRoot, 'info'], worktreeRoot)
-  if (infoRes.exitCode === 0) {
-    const info = parseP4Info(infoRes.stdout)
-    const hasClient = info.client !== null && info.client !== '*unknown*'
-    const p4ClientRoot = info.clientRoot ? resolveCanonicalDir(info.clientRoot) : null
-    const inP4Root = p4ClientRoot !== null && isPathWithinRoot(p4ClientRoot, resolvedWorktree)
-    if (nearestGitRoot !== null) {
-      const p4CloserThanGit =
-        inP4Root &&
-        p4ClientRoot !== null &&
-        isPathWithinRoot(nearestGitRoot, p4ClientRoot) &&
-        normalizePathKey(p4ClientRoot) !== normalizePathKey(nearestGitRoot)
-      if (p4CloserThanGit) {
-        return { vcs: 'p4', p4Info: info }
-      }
-      return { vcs: 'git' }
-    }
-    if (inP4Root || (hasClient && info.clientRoot === null)) {
-      return { vcs: 'p4', p4Info: info }
-    }
-  }
-  return nearestGitRoot !== null ? { vcs: 'git' } : { vcs: 'none' }
-}
-
 function rejectOptionLikeArg(value: string, flagName: string): void {
   if (value.startsWith('-')) {
     throw new RuntimeClientError('invalid_argument', `${flagName} must not start with "-"`)
   }
+}
+
+function runGuardedP4(runner: VcsCommandRunner, args: readonly string[], worktreeRoot: string) {
+  const verdict = evaluateP4ArgvGuard('p4', args, { isP4Workspace: true })
+  if (!verdict.allowed) {
+    throw new RuntimeClientError('invalid_argument', verdict.reason, { code: verdict.code })
+  }
+  return runner('p4', args, worktreeRoot)
 }
 
 const CONFLICT_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'])
@@ -333,7 +189,7 @@ export async function readGitFileAtRev(
   return res.stdout
 }
 
-export function parseP4ZtagOpened(stdout: string): P4OpenedFile[] {
+function parseP4ZtagOpened(stdout: string): P4OpenedFile[] {
   const files: P4OpenedFile[] = []
   let current: Record<string, string> | null = null
   const flush = (): void => {
@@ -374,7 +230,7 @@ export function parseP4ZtagOpened(stdout: string): P4OpenedFile[] {
   return files
 }
 
-export function parseP4ResolvePreview(stdout: string): string[] {
+function parseP4ResolvePreview(stdout: string): string[] {
   return stdout
     .replace(/\r\n?/g, '\n')
     .split('\n')
@@ -396,9 +252,11 @@ export async function readP4Status(
   runner: VcsCommandRunner = defaultVcsCommandRunner
 ): Promise<P4PeekStatus> {
   const [infoRes, openedRes, resolveRes] = await Promise.all([
-    cachedInfo ? Promise.resolve(null) : runner('p4', ['-d', worktreeRoot, 'info'], worktreeRoot),
-    runner('p4', ['-d', worktreeRoot, '-ztag', 'opened'], worktreeRoot),
-    runner('p4', ['-d', worktreeRoot, 'resolve', '-n'], worktreeRoot)
+    cachedInfo
+      ? Promise.resolve(null)
+      : runGuardedP4(runner, ['-d', worktreeRoot, 'info'], worktreeRoot),
+    runGuardedP4(runner, ['-d', worktreeRoot, '-ztag', 'opened'], worktreeRoot),
+    runGuardedP4(runner, ['-d', worktreeRoot, 'resolve', '-n'], worktreeRoot)
   ])
   if (infoRes && infoRes.exitCode !== 0) {
     throw new RuntimeClientError(
@@ -445,7 +303,7 @@ export async function readP4Diff(
   runner: VcsCommandRunner = defaultVcsCommandRunner
 ): Promise<{ cl: string | null; files: string[]; content: string }> {
   if (!clSelector) {
-    const res = await runner('p4', ['-d', worktreeRoot, 'diff', '-du'], worktreeRoot)
+    const res = await runGuardedP4(runner, ['-d', worktreeRoot, 'diff', '-du'], worktreeRoot)
     if (res.exitCode !== 0 && !/file\(s\) not opened/i.test(res.stderr)) {
       throw new RuntimeClientError(
         'command_failed',
@@ -455,8 +313,8 @@ export async function readP4Diff(
     return { cl: null, files: [], content: res.stdout }
   }
   const cl = validateP4ClSelector(clSelector)
-  const openedRes = await runner(
-    'p4',
+  const openedRes = await runGuardedP4(
+    runner,
     ['-d', worktreeRoot, '-ztag', 'opened', '-c', cl],
     worktreeRoot
   )
@@ -471,8 +329,8 @@ export async function readP4Diff(
   if (depotFiles.length === 0) {
     return { cl, files: [], content: '' }
   }
-  const diffRes = await runner(
-    'p4',
+  const diffRes = await runGuardedP4(
+    runner,
     ['-d', worktreeRoot, 'diff', '-du', ...depotFiles],
     worktreeRoot
   )
@@ -493,8 +351,8 @@ export async function readP4FileAtRev(
 ): Promise<string> {
   rejectOptionLikeArg(rev, '--rev')
   const suffix = rev.startsWith('#') || rev.startsWith('@') ? rev : `#${rev}`
-  const res = await runner(
-    'p4',
+  const res = await runGuardedP4(
+    runner,
     ['-d', worktreeRoot, 'print', '-q', `${absolutePath}${suffix}`],
     worktreeRoot
   )
