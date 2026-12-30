@@ -16,12 +16,18 @@ import type { BotTurnLists } from './bot-turn-lists'
 import type { BotRecentChatsSection } from '../chats/bot-recent-chats'
 import { type BotTurnAudience, botTurnAskerLine, botTurnScope } from './bot-turn-audience'
 import { botMessageTypist } from './bot-typed-in-orca'
-import type { Bot, BotAgent } from '#shared/bot-types'
+import type { BotAgent } from '#shared/bot-types'
 import type { BotWorkChoices } from '#shared/bots/settings/bot-work-choices'
 import { botWorkChoiceTexts } from '#shared/bots/settings/bot-work-choice-texts'
 import { BOT_WORK_NOTE_TIMEOUT_MS } from '../work/bot-work-record'
 import { botSessionCliCommand } from '../chats/bot-session-cli-command'
 import { botNeedsYouInChatNote, botUnansweredQuestionNote } from './bot-unanswered-question-note'
+import { focusUnansweredNoteText } from '../focus/bot-focus-rules'
+import {
+  type BotFocusHomes,
+  normalizeFocusChatId,
+  resolveFocusChatId
+} from '../focus/bot-focus-policy'
 
 export type BotTurnNoteSources = {
   audience: (sessionId: string) => BotTurnAudience
@@ -38,7 +44,7 @@ export type BotTurnNoteSources = {
     turn: BotActiveWorkTurn
   ) => Promise<BotActiveWorkSection>
   /** The agent, for who typed a turn's message (`botMessageTypist`). */
-  bot: (botId: string) => Pick<Bot, 'shares'> | null
+  bot: (botId: string) => BotFocusHomes | null
   /** How the bot works now, the host's default included. */
   choices: (botId: string) => BotWorkChoices
   /** Routes idle items to the chat they belong to; undefined while the chat records can't say. */
@@ -99,7 +105,12 @@ export function createBotTurnNotes(sources: BotTurnNoteSources): BotTurnNotes {
               undefined
             )
           : undefined,
-        activeWorkSlot(botId, audience, { agent, cliCommand: botSessionCliCommand(sessionId) })
+        activeWorkSlot(botId, audience, {
+          agent,
+          cliCommand: botSessionCliCommand(sessionId),
+          focusChatId: resolveFocusChatId(sessionId, sources.bot(botId)),
+          normalizeFocusChatId
+        })
       ])
       return {
         chats,
@@ -122,10 +133,15 @@ export function createBotTurnNotes(sources: BotTurnNoteSources): BotTurnNotes {
             sessionId,
             personTurn,
             recorded?.personTurns,
-            questions.unanswered(cliCommand)
+            focusUnansweredNoteText(questions.unanswered(cliCommand))
           )
         : null
-      const work = await activeWorkSlot(botId, audience, { agent, cliCommand })
+      const work = await activeWorkSlot(botId, audience, {
+        agent,
+        cliCommand,
+        focusChatId: resolveFocusChatId(sessionId, sources.bot(botId)),
+        normalizeFocusChatId
+      })
       const needsYou =
         !automationRun && work?.needsYou && scope.ownerAsks
           ? botNeedsYouInChatNote(

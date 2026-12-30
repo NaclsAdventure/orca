@@ -136,7 +136,10 @@ export class BotWorkRecord {
     return how ? botWorkTurnNote(checked, this.deps.cliCommand?.(sessionId), how) : null
   }
 
-  private async listRows(botId: string, mode: BotWorkReadMode): Promise<BotWorkerSummary[]> {
+  private async listRows(
+    botId: string,
+    mode: BotWorkReadMode
+  ): Promise<(BotWorkerSummary & { chatId?: string })[]> {
     const rows = await this.deps.store().liveRows(botId)
     if (rows.length === 0) {
       return []
@@ -169,7 +172,7 @@ export class BotWorkRecord {
     }
     // One batched open-check across every surviving row after async worker/workspace reads.
     const open = await this.deps.store().isOpenBatch(ordered.map((entry) => entry.row))
-    const items: BotWorkerSummary[] = []
+    const items: (BotWorkerSummary & { chatId?: string })[] = []
     for (let i = 0; i < ordered.length; i += 1) {
       if (!open[i]) {
         continue
@@ -199,6 +202,9 @@ export class BotWorkRecord {
         server: worker?.hostName ? cleanBotWorkText(worker.hostName) : null,
         pr: found ? ownPullRequest(found) : null,
         startedAt: worker?.startedAt ?? null,
+        ...(mode === 'active' && row.address.source === 'chat'
+          ? { chatId: row.address.externalId }
+          : {}),
         source: {
           source: row.askedInApp || row.address.source === 'chat' ? 'app' : row.address.source,
           title
@@ -215,7 +221,7 @@ export class BotWorkRecord {
 
   /** Only the live workers and completed workers with an open/draft PR needed for turn context,
    *  skipping remote workspace RPCs and workspaces of rows active-work never shows. */
-  listActive(botId: string): Promise<BotWorkerSummary[]> {
+  listActive(botId: string): Promise<(BotWorkerSummary & { chatId?: string })[]> {
     return this.listRows(botId, 'active')
   }
 

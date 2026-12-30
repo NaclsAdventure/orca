@@ -29,7 +29,12 @@ const PAGE = 100
 type Listed = Pick<BotItemRecord, 'number' | 'lastActivityAt'> &
   Partial<Pick<BotItemRecord, 'snoozedUntil'>>
 /** The turn the section is for: its agent quotes titles its own way, and is given its own CLI name. */
-export type BotActiveWorkTurn = { agent?: BotAgent; cliCommand?: string }
+export type BotActiveWorkTurn = {
+  agent?: BotAgent
+  cliCommand?: string
+  focusChatId?: string
+  normalizeFocusChatId?: (id: string) => string
+}
 type Shown = Parameters<typeof botActiveWorkSection>[0][number]
 
 export type BotActiveWorkItemOptions = {
@@ -314,7 +319,7 @@ export function readBotActiveWork(
   const people = botItemListScope(scope.items)
   const bot = runtime.parts.bots.records.list().find((entry) => entry.id === botId)
   const staleDays = botItemStaleDays(bot?.itemsStale)
-  const turnKey = `${turn.agent ?? ''}\n${turn.cliCommand ?? ''}`
+  const turnKey = `${turn.agent ?? ''}\n${turn.cliCommand ?? ''}\n${turn.focusChatId ?? ''}`
   return reader(`${botId}\n${scopeKey(scope)}\n${staleDays ?? 'never'}\n${turnKey}`, {
     items: (status, limit, cursor, options) =>
       runtime.parts.bots.botItems.store().list({
