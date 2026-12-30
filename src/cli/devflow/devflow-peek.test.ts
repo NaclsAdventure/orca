@@ -214,6 +214,90 @@ describe('devflow peek', () => {
     ).rejects.toThrow(/escapes worktree root/i)
   })
 
+  it('detects a nested Perforce workspace inside an ancestor Git repo without ever executing git', async () => {
+    mkdirSync(join(root, '.git'))
+    const p4Root = join(root, 'nested-p4')
+    const p4Subdir = join(p4Root, 'engine', 'src')
+    mkdirSync(p4Subdir, { recursive: true })
+
+    const invoked: { cmd: string; args: readonly string[] }[] = []
+    const runner: VcsCommandRunner = async (command, args) => {
+      invoked.push({ cmd: command, args })
+      if (command === 'git') {
+        throw new Error('git must never be executed inside a nested Perforce workspace')
+      }
+      if (args.includes('info')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            'User name: bob',
+            'Client name: nested_ws',
+            `Client root: ${p4Root}`,
+            'Server address: perforce.local:1666'
+          ].join('\n'),
+          stderr: ''
+        }
+      }
+      if (args.includes('opened')) {
+        return { exitCode: 0, stdout: '', stderr: 'File(s) not opened on this client.' }
+      }
+      if (args.includes('resolve')) {
+        return { exitCode: 0, stdout: '', stderr: 'No file(s) to resolve.' }
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' }
+    }
+
+    const { payload } = await runDevflowPeek(
+      {
+        worktreeRoot: p4Subdir,
+        vcs: 'auto',
+        status: true
+      },
+      runner
+    )
+    expect(invoked.some((entry) => entry.cmd === 'git')).toBe(false)
+    expect(payload.vcs).toBe('p4')
+    expect(payload.status).toMatchObject({ totalOpened: 0, unresolvedCount: 0 })
+  })
+
+  it('enforces the hard --max-bytes budget even when P4 unresolvedFiles overflows', async () => {
+    const manyUnresolved = Array.from(
+      { length: 40 },
+      (_, idx) =>
+        `//ws_main/deep/path/module_${idx}/file_${idx}.cpp - merging //depot/file_${idx}.cpp#9`
+    ).join('\n')
+    const runner: VcsCommandRunner = async (_command, args) => {
+      if (args.includes('info')) {
+        return {
+          exitCode: 0,
+          stdout: `User name: alice\nClient name: ws_main\nClient root: ${root}\nServer address: p4:1666\n`,
+          stderr: ''
+        }
+      }
+      if (args.includes('opened')) {
+        return { exitCode: 0, stdout: '', stderr: 'File(s) not opened on this client.' }
+      }
+      if (args.includes('resolve')) {
+        return { exitCode: 0, stdout: manyUnresolved, stderr: '' }
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' }
+    }
+
+    const { json, payload } = await runDevflowPeek(
+      {
+        worktreeRoot: root,
+        vcs: 'p4',
+        status: true,
+        maxBytes: 256
+      },
+      runner
+    )
+    expect(Buffer.byteLength(json, 'utf8')).toBeLessThanOrEqual(256)
+    expect(JSON.parse(json)).toEqual(payload)
+    expect(payload.truncated).toBe(true)
+    expect(payload.totalBytes).toBeGreaterThan(256)
+  })
+
   it('truncates oversized payloads cleanly within --max-bytes with truncated: true and totalBytes', async () => {
     writeFileSync(join(root, 'big.txt'), 'A'.repeat(4000), 'utf8')
     const { json, payload } = await runDevflowPeek({

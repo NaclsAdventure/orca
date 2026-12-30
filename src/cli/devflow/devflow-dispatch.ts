@@ -90,10 +90,17 @@ export type DevflowEnsureResult = {
 }
 
 type CachedReceiptRecord = {
+  scopeKey: string
   requestId: string
   inputHash: string
   createdAt: string
   receipt: DevflowEnsureResult
+}
+
+type DispatchReceiptScope = {
+  runtime: string
+  ownerBotId: string
+  itemUid: string
 }
 
 export function parseDispatchMode(raw: string | undefined): DevflowDispatchMode {
@@ -106,7 +113,7 @@ export function parseDispatchMode(raw: string | undefined): DevflowDispatchMode 
   throw new RuntimeClientError('invalid_argument', '--mode must be one of: auto, continue, new')
 }
 
-export function defaultDispatchCacheDir(env: NodeJS.ProcessEnv = process.env): string {
+function defaultDispatchCacheDir(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.ORCA_DEVFLOW_CACHE_DIR?.trim()
   if (override) {
     return override
@@ -114,8 +121,20 @@ export function defaultDispatchCacheDir(env: NodeJS.ProcessEnv = process.env): s
   return join(homedir(), '.orca', 'cache', 'devflow-dispatch')
 }
 
-export function hashEnsureInput(input: DevflowEnsureInput): string {
+function buildReceiptScopeKey(scope: DispatchReceiptScope, requestId: string): string {
+  return JSON.stringify({
+    runtime: scope.runtime,
+    ownerBotId: scope.ownerBotId,
+    itemUid: scope.itemUid,
+    requestId
+  })
+}
+
+function hashEnsureInput(input: DevflowEnsureInput, scope: DispatchReceiptScope): string {
   const canonical = JSON.stringify({
+    runtime: scope.runtime,
+    ownerBotId: scope.ownerBotId,
+    itemUid: scope.itemUid,
     item: input.item.trim(),
     mode: input.mode,
     body: input.body,
@@ -129,8 +148,8 @@ export function hashEnsureInput(input: DevflowEnsureInput): string {
   return createHash('sha256').update(canonical, 'utf8').digest('hex')
 }
 
-function receiptPath(cacheDir: string, requestId: string): string {
-  const digest = createHash('sha256').update(requestId, 'utf8').digest('hex').slice(0, 32)
+function receiptPath(cacheDir: string, scopeKey: string): string {
+  const digest = createHash('sha256').update(scopeKey, 'utf8').digest('hex').slice(0, 32)
   return join(cacheDir, `${digest}.json`)
 }
 
@@ -151,8 +170,12 @@ function isDevflowEnsureReceipt(value: unknown): value is DevflowEnsureResult {
   )
 }
 
-function readCachedReceipt(cacheDir: string, requestId: string): CachedReceiptRecord | null {
-  const file = receiptPath(cacheDir, requestId)
+function readCachedReceipt(
+  cacheDir: string,
+  scopeKey: string,
+  requestId: string
+): CachedReceiptRecord | null {
+  const file = receiptPath(cacheDir, scopeKey)
   if (!existsSync(file)) {
     return null
   }
@@ -160,12 +183,14 @@ function readCachedReceipt(cacheDir: string, requestId: string): CachedReceiptRe
     const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
     if (
       isRecord(parsed) &&
+      parsed.scopeKey === scopeKey &&
       parsed.requestId === requestId &&
       typeof parsed.inputHash === 'string' &&
       typeof parsed.createdAt === 'string' &&
       isDevflowEnsureReceipt(parsed.receipt)
     ) {
       return {
+        scopeKey: parsed.scopeKey,
         requestId: parsed.requestId,
         inputHash: parsed.inputHash,
         createdAt: parsed.createdAt,
@@ -180,16 +205,16 @@ function readCachedReceipt(cacheDir: string, requestId: string): CachedReceiptRe
 
 function writeCachedReceipt(cacheDir: string, record: CachedReceiptRecord): void {
   mkdirSync(cacheDir, { recursive: true })
-  const target = receiptPath(cacheDir, record.requestId)
+  const target = receiptPath(cacheDir, record.scopeKey)
   const temp = `${target}.${process.pid}.${Date.now()}.tmp`
   writeFileSync(temp, `${JSON.stringify(record)}\n`, 'utf8')
   renameSync(temp, target)
 }
 
-export async function inspectItemDispatches(
+async function inspectItemDispatchesWithRuntime(
   client: RuntimeClient,
   options: { item: string; bot?: string }
-): Promise<DevflowInspectResult> {
+): Promise<{ inspection: DevflowInspectResult; runtimeId: string }> {
   const shown = await callBots(client, 'bots.items.show', {
     ...callerChat(),
     item: options.item
@@ -229,25 +254,37 @@ export async function inspectItemDispatches(
   })
   const liveWorkers = workers.filter((worker) => worker.live)
   const finishedWorkers = workers.filter((worker) => !worker.live)
+  const runtimeId =
+    shown._meta?.runtimeId ?? client.environmentSelector ?? client.userDataPath ?? 'local'
   return {
-    ok: true,
-    item: {
-      number: item.number,
-      uid: item.uid,
-      title: item.title,
-      status: item.status,
-      ownerBotId: item.owner.botId,
-      ownerBotName: item.owner.name
-    },
-    workers,
-    liveWorkers,
-    finishedWorkers,
-    counts: {
-      total: workers.length,
-      live: liveWorkers.length,
-      finished: finishedWorkers.length
+    runtimeId,
+    inspection: {
+      ok: true,
+      item: {
+        number: item.number,
+        uid: item.uid,
+        title: item.title,
+        status: item.status,
+        ownerBotId: item.owner.botId,
+        ownerBotName: item.owner.name
+      },
+      workers,
+      liveWorkers,
+      finishedWorkers,
+      counts: {
+        total: workers.length,
+        live: liveWorkers.length,
+        finished: finishedWorkers.length
+      }
     }
   }
+}
+
+export async function inspectItemDispatches(
+  client: RuntimeClient,
+  options: { item: string; bot?: string }
+): Promise<DevflowInspectResult> {
+  return (await inspectItemDispatchesWithRuntime(client, options)).inspection
 }
 
 type EnsurePlan =
@@ -261,24 +298,8 @@ function planEnsureAction(mode: DevflowDispatchMode, inspection: DevflowInspectR
     return { kind: 'start_new' }
   }
   const { workers, liveWorkers } = inspection
-  if (mode === 'auto') {
-    if (workers.length === 0) {
-      return { kind: 'start_new' }
-    }
-    if (workers.length === 1) {
-      return { kind: 'continue', worker: workers[0]! }
-    }
-    if (liveWorkers.length > 1) {
-      return { kind: 'ambiguous', reason: 'multiple_live_workers', candidates: liveWorkers }
-    }
-    if (liveWorkers.length === 1) {
-      return { kind: 'continue', worker: liveWorkers[0]! }
-    }
-    return { kind: 'ambiguous', reason: 'multiple_finished_workers', candidates: workers }
-  }
-  // mode === 'continue'
   if (workers.length === 0) {
-    return { kind: 'missing_worker' }
+    return mode === 'continue' ? { kind: 'missing_worker' } : { kind: 'start_new' }
   }
   if (workers.length === 1) {
     return { kind: 'continue', worker: workers[0]! }
@@ -336,9 +357,18 @@ export async function ensureItemDispatch(
   if (!input.body.trim()) {
     throw new RuntimeClientError('invalid_argument', '--body requires non-blank text')
   }
+  const { inspection, runtimeId } = await inspectItemDispatchesWithRuntime(ctx.client, {
+    item: input.item
+  })
+  const scope: DispatchReceiptScope = {
+    runtime: runtimeId,
+    ownerBotId: inspection.item.ownerBotId,
+    itemUid: inspection.item.uid
+  }
+  const scopeKey = buildReceiptScopeKey(scope, requestId)
   const cacheDir = options.cacheDir ?? defaultDispatchCacheDir()
-  const inputHash = hashEnsureInput(input)
-  const cached = readCachedReceipt(cacheDir, requestId)
+  const inputHash = hashEnsureInput(input, scope)
+  const cached = readCachedReceipt(cacheDir, scopeKey, requestId)
   if (cached) {
     if (cached.inputHash !== inputHash) {
       throw new RuntimeClientError(
@@ -350,7 +380,6 @@ export async function ensureItemDispatch(
     return { ...cached.receipt, replayed: true }
   }
 
-  const inspection = await inspectItemDispatches(ctx.client, { item: input.item })
   const plan = planEnsureAction(input.mode, inspection)
   if (plan.kind === 'missing_worker') {
     throw new RuntimeClientError(
@@ -448,6 +477,7 @@ export async function ensureItemDispatch(
   }
 
   writeCachedReceipt(cacheDir, {
+    scopeKey,
     requestId,
     inputHash,
     createdAt: new Date().toISOString(),

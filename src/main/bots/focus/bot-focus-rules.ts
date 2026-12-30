@@ -43,7 +43,8 @@ export function scopeActiveWorkForFocusChat<
   unread: number,
   unreadPlanned: number,
   focusChatId?: string,
-  normalizeChatId: (id: string) => string = (id) => id
+  normalizeChatId: (id: string) => string = (id) => id,
+  preFiltered = false
 ): {
   items: readonly I[]
   workers: readonly W[]
@@ -70,7 +71,7 @@ export function scopeActiveWorkForFocusChat<
   return {
     items: scopedItems,
     workers: scopedWorkers,
-    unread: 0,
-    unreadPlanned: 0
+    unread: preFiltered ? unread : 0,
+    unreadPlanned: preFiltered ? unreadPlanned : 0
   }
 }

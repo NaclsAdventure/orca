@@ -105,7 +105,8 @@ export function botActiveWorkSection(
     agent,
     cliCommand = BOT_ORCA_CLI,
     focusChatId,
-    normalizeFocusChatId
+    normalizeFocusChatId,
+    focusPreFiltered
   }: {
     unread?: number
     unreadPlanned?: number
@@ -121,6 +122,8 @@ export function botActiveWorkSection(
     focusChatId?: string
     /** Optional session-lineage normalizer for Side Chat isolation. */
     normalizeFocusChatId?: (id: string) => string
+    /** True when the caller already scoped `items` and `unread` counts to `focusChatId`. */
+    focusPreFiltered?: boolean
   } = {}
 ): BotActiveWorkSection {
   const scoped = scopeActiveWorkForFocusChat(
@@ -129,7 +132,8 @@ export function botActiveWorkSection(
     unread,
     unreadPlanned,
     focusChatId,
-    normalizeFocusChatId
+    normalizeFocusChatId,
+    focusPreFiltered
   )
   // An item its owner snoozed is hidden until then, here as in Items.
   const items = scoped.items.filter((item) => !isBotItemSnoozed(item, now))

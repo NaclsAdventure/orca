@@ -44,8 +44,22 @@ function makeDispatchLink(
   }
 }
 
-function makeFakeClient(links: BotItemLinkView[]) {
+function makeFakeClient(
+  links: BotItemLinkView[],
+  overrides: {
+    uid?: string
+    ownerBotId?: string
+    ownerBotName?: string
+    runtimeId?: string
+    startedDispatchId?: string
+  } = {}
+) {
   const calls: RpcCall[] = []
+  const uid = overrides.uid ?? 'item-uid-42'
+  const ownerBotId = overrides.ownerBotId ?? 'bot-1'
+  const ownerBotName = overrides.ownerBotName ?? 'Builder'
+  const runtimeId = overrides.runtimeId ?? 'rt-default'
+  const startedDispatchId = overrides.startedDispatchId ?? 'ctx_started_new'
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: test fake client implements only the RPC call method exercised by dispatch helpers
   const client = {
     call: async (method: string, params?: unknown, options?: unknown) => {
@@ -53,13 +67,14 @@ function makeFakeClient(links: BotItemLinkView[]) {
       if (method === 'bots.items.show') {
         return {
           ok: true,
+          _meta: { runtimeId },
           result: {
             item: {
-              uid: 'item-uid-42',
+              uid,
               number: 42,
               title: 'Implement feature',
               status: 'working',
-              owner: { botId: 'bot-1', name: 'Builder' },
+              owner: { botId: ownerBotId, name: ownerBotName },
               links
             },
             events: []
@@ -70,7 +85,7 @@ function makeFakeClient(links: BotItemLinkView[]) {
         return {
           ok: true,
           result: {
-            bots: [{ id: 'bot-1', name: 'Builder' }],
+            bots: [{ id: ownerBotId, name: ownerBotName }],
             webhooks: false,
             threadReplies: false,
             connectorStatus: {}
@@ -93,7 +108,7 @@ function makeFakeClient(links: BotItemLinkView[]) {
         return {
           ok: true,
           result: {
-            dispatchId: 'ctx_started_new',
+            dispatchId: startedDispatchId,
             taskId: 'task_new',
             state: 'ready'
           }
@@ -227,5 +242,58 @@ describe('devflow dispatch inspect & ensure', () => {
       { cacheDir }
     )
     expect(forcedNew.action).toBe('started')
+  })
+
+  it('isolates idempotent receipts by runtime, owner bot, and item uid for colliding request-ids', async () => {
+    const botA = makeFakeClient([], {
+      uid: 'item-uid-bot-a',
+      ownerBotId: 'bot-a',
+      ownerBotName: 'BotA',
+      runtimeId: 'rt-1',
+      startedDispatchId: 'ctx_bot_a'
+    })
+    const botB = makeFakeClient([], {
+      uid: 'item-uid-bot-b',
+      ownerBotId: 'bot-b',
+      ownerBotName: 'BotB',
+      runtimeId: 'rt-1',
+      startedDispatchId: 'ctx_bot_b'
+    })
+    const botAOtherRuntime = makeFakeClient([], {
+      uid: 'item-uid-bot-a',
+      ownerBotId: 'bot-a',
+      ownerBotName: 'BotA',
+      runtimeId: 'rt-2',
+      startedDispatchId: 'ctx_bot_a_rt2'
+    })
+    const sharedInput = {
+      item: '42',
+      requestId: 'req-shared-1',
+      mode: 'auto' as const,
+      body: 'Start work'
+    }
+
+    const resA = await ensureItemDispatch({ client: botA.client, flags: new Map() }, sharedInput, {
+      cacheDir
+    })
+    const resB = await ensureItemDispatch({ client: botB.client, flags: new Map() }, sharedInput, {
+      cacheDir
+    })
+    const resARt2 = await ensureItemDispatch(
+      { client: botAOtherRuntime.client, flags: new Map() },
+      sharedInput,
+      { cacheDir }
+    )
+
+    expect(resA).toMatchObject({ dispatchId: 'ctx_bot_a', replayed: false })
+    expect(resB).toMatchObject({ dispatchId: 'ctx_bot_b', replayed: false })
+    expect(resARt2).toMatchObject({ dispatchId: 'ctx_bot_a_rt2', replayed: false })
+
+    const replayA = await ensureItemDispatch(
+      { client: botA.client, flags: new Map() },
+      sharedInput,
+      { cacheDir }
+    )
+    expect(replayA).toMatchObject({ dispatchId: 'ctx_bot_a', replayed: true })
   })
 })

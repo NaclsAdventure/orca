@@ -41,6 +41,7 @@ export type BotActiveWorkItemOptions = {
   order?: 'desc' | 'asc'
   activeAtMost?: number
   skipCounts?: boolean
+  chatIds?: readonly string[]
 }
 
 export type BotActiveWorkReads<R extends Listed = BotItemRecord> = {
@@ -145,15 +146,22 @@ export function createBotActiveWorkReader() {
     const resumePlannedCursor = plannedCursors.get(key)
     let nextPlannedCursor: PlannedCursor | undefined
     const section = (async () => {
+      const focusChatIds = reads.turn?.focusChatId ? [reads.turn.focusChatId] : undefined
+      const focusOpts = focusChatIds ? { chatIds: focusChatIds } : undefined
       const needsYou: R[] = []
-      let page = await reads.items('needs_you', PAGE)
+      let page = await reads.items('needs_you', PAGE, undefined, focusOpts)
       needsYou.push(...page.items)
       while (page.items.length === PAGE) {
         const last = page.items.at(-1)!
-        page = await reads.items('needs_you', PAGE, {
-          at: last.lastActivityAt,
-          number: last.number
-        })
+        page = await reads.items(
+          'needs_you',
+          PAGE,
+          {
+            at: last.lastActivityAt,
+            number: last.number
+          },
+          focusOpts
+        )
         needsYou.push(...page.items)
       }
       const staleDays =
@@ -164,14 +172,15 @@ export function createBotActiveWorkReader() {
         counts: {}
       }
       const [working, waiting, planned, workers] = await Promise.all([
-        reads.items('working', WORKING_READ),
-        reads.items('waiting', WORKING_READ),
+        reads.items('working', WORKING_READ, undefined, focusOpts),
+        reads.items('waiting', WORKING_READ, undefined, focusOpts),
         plannedCutoff === null
           ? Promise.resolve(emptyPlanned)
           : reads.items('planned', WORKING_READ, resumePlannedCursor, {
               order: 'asc',
               activeAtMost: plannedCutoff,
-              skipCounts: true
+              skipCounts: true,
+              ...focusOpts
             }),
         reads.workers()
       ])
@@ -220,7 +229,8 @@ export function createBotActiveWorkReader() {
         const next = await reads.items('planned', WORKING_READ, cursor, {
           order: 'asc',
           activeAtMost: plannedCutoff,
-          skipCounts: true
+          skipCounts: true,
+          ...focusOpts
         })
         pages += 1
         lastPage = next.items
@@ -265,6 +275,7 @@ export function createBotActiveWorkReader() {
         now: startedAt,
         statusEvents: working.statusEvents,
         staleDays,
+        ...(focusChatIds ? { focusPreFiltered: true } : {}),
         ...reads.turn
       })
     })()
@@ -326,6 +337,7 @@ export function readBotActiveWork(
         botId,
         statuses: [status],
         ...(status === 'working' ? { withStatusEvents: true } : {}),
+        ...(options?.chatIds ? { chatIds: options.chatIds } : {}),
         ...people,
         limit,
         ...(cursor ? { cursor } : {}),

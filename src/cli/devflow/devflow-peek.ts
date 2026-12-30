@@ -34,7 +34,7 @@ export type DevflowPeekOptions = {
   end?: number
   logFile?: string
   tail?: number
-  maxBytes: number
+  maxBytes?: number
 }
 
 export type DevflowPeekFileResult = {
@@ -248,10 +248,19 @@ export function serializeBoundedPeek(
         bounded.status.entries.pop()
       }
     } else if ('openedByCl' in bounded.status) {
+      while (
+        bounded.status.unresolvedFiles.length > 0 &&
+        Buffer.byteLength(serialize(), 'utf8') > maxBytes
+      ) {
+        bounded.status.unresolvedFiles.pop()
+      }
       for (const cl of Object.keys(bounded.status.openedByCl)) {
         const list = bounded.status.openedByCl[cl]!
         while (list.length > 0 && Buffer.byteLength(serialize(), 'utf8') > maxBytes) {
           list.pop()
+        }
+        if (list.length === 0 && Buffer.byteLength(serialize(), 'utf8') > maxBytes) {
+          delete bounded.status.openedByCl[cl]
         }
       }
     }
@@ -260,6 +269,29 @@ export function serializeBoundedPeek(
     while (bounded.diff.files.length > 0 && Buffer.byteLength(serialize(), 'utf8') > maxBytes) {
       bounded.diff.files.pop()
     }
+  }
+
+  // Final hard UTF-8 byte budget enforcement: drop optional sections if metadata still overflows.
+  const droppable = ['diff', 'logFile', 'file', 'status'] as const
+  for (const key of droppable) {
+    if (Buffer.byteLength(serialize(), 'utf8') <= maxBytes) {
+      break
+    }
+    if (bounded[key] !== undefined) {
+      delete bounded[key]
+    }
+  }
+  if (Buffer.byteLength(serialize(), 'utf8') > maxBytes && bounded.worktree.length > 0) {
+    fitStringFieldToBudget(
+      serialize,
+      {
+        get: () => bounded.worktree,
+        set: (value) => {
+          bounded.worktree = value
+        }
+      },
+      maxBytes
+    )
   }
 
   return { json: serialize(), payload: bounded }

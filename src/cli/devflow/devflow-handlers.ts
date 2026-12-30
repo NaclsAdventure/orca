@@ -15,7 +15,7 @@ import {
   type DevflowInspectResult
 } from './devflow-dispatch'
 import { createP4Changelist } from './devflow-p4-cl'
-import { parsePeekMaxBytes, runDevflowPeek, type DevflowPeekPayload } from './devflow-peek'
+import { runDevflowPeek, type DevflowPeekPayload } from './devflow-peek'
 import { parseVcsMode } from './devflow-peek-vcs'
 import { resolveWorktreeDirectory } from './devflow-worktree-path'
 
@@ -135,7 +135,7 @@ export const DEVFLOW_HANDLERS: Record<string, CommandHandler> = {
       end: readOptionalStrictPositiveInt(flags, 'end'),
       logFile: getPresentNonBlankStringFlag(flags, 'log-file'),
       tail: readOptionalStrictPositiveInt(flags, 'tail'),
-      maxBytes: parsePeekMaxBytes(readOptionalStrictPositiveInt(flags, 'max-bytes'))
+      maxBytes: readOptionalStrictPositiveInt(flags, 'max-bytes')
     })
     console.log(json ? output.json : formatPeekText(output.payload))
   },

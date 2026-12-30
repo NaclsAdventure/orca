@@ -2,8 +2,11 @@ import { BOT_WORK_CHOICE_DEFAULTS } from '#shared/bots/settings/bot-work-choices
 import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentJournalMessageItem } from '#shared/agent-session/journal/agent-session-journal-types'
 import { botActiveWorkSection, NOTHING_LIVE_KEY } from '../chats/bot-active-work'
+import type { BotItemRecord } from '../items/bot-items-schema'
+import { BotItemsStore } from '../items/bot-items-store'
 import { botRulesBlock } from '../turns/bot-preamble'
 import { createBotTurnNotes } from '../turns/bot-turn-notes'
+import { readBotActiveWork } from '../work/bot-active-work-read'
 import {
   BOT_FOCUS_ENV,
   BOT_FOCUS_NEEDS_YOU_RULE,
@@ -229,5 +232,72 @@ describe('bot focus policy', () => {
     })
     expect(fifthUnfocused?.turns).toBe('5')
     expect(fifthUnfocused?.text).toContain('still unanswered')
+  })
+
+  it('filters Side Chat items before applying the global 12-item read cap so sibling chats never crowd out own work', async () => {
+    const store = BotItemsStore.open(':memory:')
+    try {
+      store.add(
+        {
+          ownerBotId: 'bot-1',
+          chatId: SIDE_CHAT_A,
+          source: { kind: 'home', title: null },
+          actsForAccounts: null,
+          title: 'Own Side Chat A task',
+          status: 'working',
+          links: []
+        },
+        { kind: 'bot', botId: 'bot-1', chatId: SIDE_CHAT_A }
+      )
+      for (let i = 1; i <= 15; i += 1) {
+        store.add(
+          {
+            ownerBotId: 'bot-1',
+            chatId: SIDE_CHAT_B,
+            source: { kind: 'home', title: null },
+            actsForAccounts: null,
+            title: `Sibling B busy task ${i}`,
+            status: 'working',
+            links: []
+          },
+          { kind: 'bot', botId: 'bot-1', chatId: SIDE_CHAT_B }
+        )
+      }
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: readBotActiveWork accesses only these bot store members
+      const fakeRuntime = {
+        parts: {
+          bots: {
+            botItems: {
+              store: () => ({
+                list: async (query: Parameters<BotItemsStore['list']>[0]) => store.list(query)
+              }),
+              views: async (records: BotItemRecord[]) =>
+                records.map((record) => ({
+                  ...record,
+                  links: [],
+                  wait: null,
+                  chat: { id: record.chatId, kind: 'chat' as const, title: null }
+                }))
+            },
+            botWork: { listActive: async () => [] },
+            records: { list: () => [] }
+          }
+        }
+      } as never
+      const scope = { items: { kind: 'everyone' as const }, workers: true }
+
+      const sideA = await readBotActiveWork(fakeRuntime, 'bot-1', scope, {
+        focusChatId: SIDE_CHAT_A
+      })
+      expect(sideA.text).toContain('Own Side Chat A task')
+      expect(sideA.text).not.toContain('Sibling B busy task')
+      expect(sideA.text).not.toContain('more:')
+
+      const home = await readBotActiveWork(fakeRuntime, 'bot-1', scope)
+      expect(home.text).toContain('Sibling B busy task 15')
+      expect(home.text).toContain('more:')
+    } finally {
+      store.dispose()
+    }
   })
 })

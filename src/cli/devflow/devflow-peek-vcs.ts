@@ -105,14 +105,18 @@ function normalizePathKey(dir: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
-/** Check for `.git` upward via filesystem only so `git` is never spawned in Perforce workspaces. */
-export function hasGitDirUpward(worktreeRoot: string): boolean {
-  let resolvedRoot = resolve(worktreeRoot)
+function resolveCanonicalDir(dir: string): string {
+  const resolved = resolve(dir)
   try {
-    resolvedRoot = realpathSync(resolvedRoot)
+    return realpathSync(resolved)
   } catch {
-    // Keep lexical path if directory is virtual or inaccessible.
+    return resolved
   }
+}
+
+/** Find the nearest `.git` directory upward via filesystem only so `git` is never spawned in Perforce workspaces. */
+function findNearestGitRoot(worktreeRoot: string): string | null {
+  const resolvedRoot = resolveCanonicalDir(worktreeRoot)
   let ceilingKey: string | null = null
   try {
     const tempRoot = realpathSync(tmpdir())
@@ -126,17 +130,17 @@ export function hasGitDirUpward(worktreeRoot: string): boolean {
   let current = resolvedRoot
   while (true) {
     if (existsSync(join(current, '.git'))) {
-      return true
+      return current
     }
     if (existsSync(join(current, p4ConfigName))) {
-      return false
+      return null
     }
     if (ceilingKey && normalizePathKey(current) === ceilingKey) {
-      return false
+      return null
     }
     const parent = dirname(current)
     if (parent === current) {
-      return false
+      return null
     }
     current = parent
   }
@@ -174,18 +178,36 @@ export async function detectWorkspaceVcs(
   if (requested === 'p4') {
     return { vcs: 'p4' }
   }
-  if (hasGitDirUpward(worktreeRoot)) {
+  const resolvedWorktree = resolveCanonicalDir(worktreeRoot)
+  const nearestGitRoot = findNearestGitRoot(resolvedWorktree)
+  if (
+    nearestGitRoot !== null &&
+    normalizePathKey(nearestGitRoot) === normalizePathKey(resolvedWorktree)
+  ) {
     return { vcs: 'git' }
   }
   const infoRes = await runner('p4', ['-d', worktreeRoot, 'info'], worktreeRoot)
   if (infoRes.exitCode === 0) {
     const info = parseP4Info(infoRes.stdout)
     const hasClient = info.client !== null && info.client !== '*unknown*'
-    if (hasClient || info.clientRoot !== null) {
+    const p4ClientRoot = info.clientRoot ? resolveCanonicalDir(info.clientRoot) : null
+    const inP4Root = p4ClientRoot !== null && isPathWithinRoot(p4ClientRoot, resolvedWorktree)
+    if (nearestGitRoot !== null) {
+      const p4CloserThanGit =
+        inP4Root &&
+        p4ClientRoot !== null &&
+        isPathWithinRoot(nearestGitRoot, p4ClientRoot) &&
+        normalizePathKey(p4ClientRoot) !== normalizePathKey(nearestGitRoot)
+      if (p4CloserThanGit) {
+        return { vcs: 'p4', p4Info: info }
+      }
+      return { vcs: 'git' }
+    }
+    if (inP4Root || (hasClient && info.clientRoot === null)) {
       return { vcs: 'p4', p4Info: info }
     }
   }
-  return { vcs: 'none' }
+  return nearestGitRoot !== null ? { vcs: 'git' } : { vcs: 'none' }
 }
 
 function rejectOptionLikeArg(value: string, flagName: string): void {
