@@ -36,6 +36,7 @@ import { useTranslate, type Translate } from '@/i18n/use-translate'
 import { agentSendDisabledReasonLabel } from '@/lib/agent-session/messaging/agent-send-disabled-reason-label'
 import { addQuoteToAgent } from '@/components/native-chat/selection-quotes/native-chat-workspace-selection'
 import React, { useCallback } from 'react'
+import { BoundBotReviewTargetItem } from './BoundBotReviewTargetItem'
 import { useNotesSendTargets } from './use-notes-send-targets'
 
 export function ReviewNotesSendMenuContent({
@@ -177,6 +178,16 @@ export function ReviewNotesSendMenuContent({
           ? t('components.native-chat.addSelectionToChat', 'Add to Chat')
           : t('auto.components.editor.ReviewNotesSendMenuContent.03378aea75', 'Send notes to')}
       </DropdownMenuLabel>
+      {mode === 'send' ? (
+        <BoundBotReviewTargetItem
+          worktreeId={worktreeId}
+          prompt={prompt}
+          disabled={!hasPrompt}
+          canSendPrompt={canSendPrompt}
+          onPromptDelivered={onPromptDelivered}
+          onPromptHandedOff={onPromptHandedOff}
+        />
+      ) : null}
       {placement ? (
         <WorkspaceSendTargets {...placement} now={now} onSend={sendToAgentTarget} />
       ) : null}

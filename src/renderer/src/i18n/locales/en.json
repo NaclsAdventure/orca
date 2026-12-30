@@ -27158,6 +27158,12 @@
     "editor": {
       "formatOnSave": {
         "failed": "Could not format {{file}}. Saving without formatting: {{reason}}"
+      },
+      "reviewNotesSendMenu": {
+        "boundBotSession": "Bound bot session",
+        "sentToBoundBot": "Sent to {{bot}}.",
+        "emptyNotes": "Review notes are empty.",
+        "bridgeUnavailable": "Review bridge is unavailable in this environment."
       }
     },
     "contextualTours": {
