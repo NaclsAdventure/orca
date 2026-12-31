@@ -195,7 +195,10 @@ describe('projectPluginWorkflowSnapshot', () => {
           status: 'working',
           chat: { id: 'c2', title: 'Chat 2' },
           wait: { text: 'W'.repeat(PLUGIN_WORKFLOW_GIST_MAX + 40) },
-          links: [{ kind: 'dispatch', ref: 'ctx_1', settledAt: NOW - 500 }],
+          links: [
+            { kind: 'dispatch', ref: 'ctx_0', latest: 'ctx_1', settledAt: NOW - 500 },
+            { kind: 'pr', ref: 'https://github.com/org/repo/pull/42' }
+          ],
           lastActivityAt: NOW - 5_000,
           snoozedUntil: null
         }
@@ -266,8 +269,13 @@ describe('projectPluginWorkflowSnapshot', () => {
     expect(snap.unavailableSources).toBeUndefined()
     expect(snap.items[1]?.title.length).toBe(PLUGIN_WORKFLOW_TITLE_MAX)
     expect(snap.items[1]?.questionGist?.length).toBe(PLUGIN_WORKFLOW_GIST_MAX)
+    expect(snap.items[1]?.links).toEqual([
+      { kind: 'dispatch', ref: 'ctx_0', latest: 'ctx_1' },
+      { kind: 'pr', ref: 'https://github.com/org/repo/pull/42' }
+    ])
     expect(snap.workers[0]).toMatchObject({
       dispatchId: 'ctx_1',
+      botId: 'b1',
       linkedItemNumber: 2,
       settledAt: NOW - 500
     })

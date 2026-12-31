@@ -49,9 +49,7 @@ async function resolveTargetSessionId(
   target: ReviewNoteTarget,
   deps: Required<Pick<ReviewNoteDeliveryDeps, 'resolveBotMailSession' | 'resolveBotHomeSession'>>
 ): Promise<SessionResolution> {
-  if (target.chatId) {
-    return { ok: true, sessionId: await deps.resolveBotMailSession(runtime, bot, target.chatId) }
-  }
+  let verifiedItemChatId: string | null = null
   if (target.itemNumber !== undefined) {
     let item: { ownerBotId: string; chatId: string } | null
     try {
@@ -77,7 +75,16 @@ async function resolveTargetSessionId(
         message: `Bound item #${target.itemNumber} does not belong to bot "${bot.name}"; refusing to misdeliver.`
       }
     }
-    return { ok: true, sessionId: await deps.resolveBotMailSession(runtime, bot, item.chatId) }
+    verifiedItemChatId = item.chatId
+  }
+  if (target.chatId) {
+    return { ok: true, sessionId: await deps.resolveBotMailSession(runtime, bot, target.chatId) }
+  }
+  if (verifiedItemChatId) {
+    return {
+      ok: true,
+      sessionId: await deps.resolveBotMailSession(runtime, bot, verifiedItemChatId)
+    }
   }
   return { ok: true, sessionId: await deps.resolveBotHomeSession(runtime, bot) }
 }

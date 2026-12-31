@@ -10,7 +10,8 @@ export const DEVFLOW_HANDLER_GROUP: HandlerGroup = {
     'devflow p4 guard-check',
     'devflow review-target set',
     'devflow review-target get',
-    'devflow review-target clear'
+    'devflow review-target clear',
+    'devflow workflow-config apply-patch'
   ],
   load: async () => (await import('./devflow-handlers.js')).DEVFLOW_HANDLERS
 }

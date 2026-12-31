@@ -44,7 +44,8 @@ const workflowSummarySchema = lazyZodSchema(() =>
 const workflowItemLinkSchema = lazyZodSchema(() =>
   z.object({
     kind: z.enum(['dispatch', 'pr', 'url', 'file', 'automation']),
-    ref: z.string().min(1).max(PLUGIN_WORKFLOW_ID_MAX)
+    ref: z.string().min(1).max(PLUGIN_WORKFLOW_ID_MAX),
+    latest: z.string().min(1).max(PLUGIN_WORKFLOW_ID_MAX).nullable().optional()
   })
 )
 
@@ -68,6 +69,7 @@ const workflowSnapshotWorkerSchema = lazyZodSchema(() =>
   z.object({
     dispatchId: z.string().min(1).max(PLUGIN_WORKFLOW_ID_MAX),
     taskId: z.string().max(PLUGIN_WORKFLOW_ID_MAX).nullable(),
+    botId: z.string().min(1).max(PLUGIN_WORKFLOW_ID_MAX).nullable().optional(),
     title: z.string().max(PLUGIN_WORKFLOW_TITLE_MAX),
     state: z.enum(['working', 'completed', 'failed', 'stopped', 'unverifiable', 'unknown']),
     agent: z.string().max(PLUGIN_WORKFLOW_LABEL_MAX).nullable(),

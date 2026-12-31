@@ -24,6 +24,7 @@ import {
 import { createP4Changelist } from './devflow-p4-cl'
 import { runDevflowPeek, type DevflowPeekPayload } from './devflow-peek'
 import { parseVcsMode } from './devflow-peek-vcs'
+import { applyWorkflowConfigPatch } from './devflow-workflow-config'
 import { resolveWorktreeDirectory } from './devflow-worktree-path'
 
 function readOptionalStrictPositiveInt(
@@ -251,6 +252,22 @@ export const DEVFLOW_HANDLERS: Record<string, CommandHandler> = {
         : cleared
           ? `Cleared review target for ${worktreeRoot}`
           : 'No review target was bound.'
+    )
+  },
+
+  'devflow workflow-config apply-patch': async (ctx) => {
+    const { flags, cwd, json } = ctx
+    const result = await applyWorkflowConfigPatch({
+      patchFile: getRequiredStringFlag(flags, 'patch-file'),
+      cwd,
+      dryRun: flags.has('dry-run')
+    })
+    console.log(
+      json
+        ? JSON.stringify(result)
+        : result.dryRun
+          ? `Dry run valid for ${result.path} (changed=${result.changed}):\n${result.mergedJson}`
+          : `Applied workflow config patch to ${result.path}`
     )
   }
 }

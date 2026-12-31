@@ -74,6 +74,7 @@ export type WorkflowSnapshotItemView = {
 export type WorkflowSnapshotWorkerRecord = {
   dispatchId: string
   taskId?: string | null
+  botId?: string | null
   title: string
   state?: string | null
   agent?: string | null
@@ -277,7 +278,10 @@ function projectItemView(
     .filter((link) => link.ref.trim().length > 0)
     .map((link) => ({
       kind: link.kind,
-      ref: tracker.text(link.ref.trim(), PLUGIN_WORKFLOW_ID_MAX)
+      ref: tracker.text(link.ref.trim(), PLUGIN_WORKFLOW_ID_MAX),
+      ...(link.kind === 'dispatch'
+        ? { latest: tracker.nullableText(link.latest, PLUGIN_WORKFLOW_ID_MAX) }
+        : {})
     }))
   return {
     uid: tracker.text(view.uid, PLUGIN_WORKFLOW_ID_MAX),
@@ -295,15 +299,23 @@ function projectItemView(
 }
 
 function projectWorkers(
-  workersByDispatch: ReadonlyMap<string, WorkflowSnapshotWorkerRecord>,
+  workersByDispatch: ReadonlyMap<
+    string,
+    { worker: WorkflowSnapshotWorkerRecord; botId: string | null }
+  >,
+  itemByBotAndDispatch: ReadonlyMap<string, { number: number; settledAt: number | null }>,
   itemByDispatch: ReadonlyMap<string, { number: number; settledAt: number | null }>,
   workerLimit: number,
   tracker: TruncationTracker
 ): PluginWorkflowSnapshotWorker[] {
   const allWorkers: PluginWorkflowSnapshotWorker[] = [...workersByDispatch.values()].map(
-    (worker) => {
+    ({ worker, botId }) => {
       const state = normalizeWorkerState(worker.state)
-      const linked = itemByDispatch.get(worker.dispatchId)
+      const resolvedBotId = tracker.nullableText(worker.botId ?? botId, PLUGIN_WORKFLOW_ID_MAX)
+      const linked =
+        (resolvedBotId
+          ? itemByBotAndDispatch.get(`${resolvedBotId}:${worker.dispatchId}`)
+          : undefined) ?? itemByDispatch.get(worker.dispatchId)
       const startedAt =
         worker.startedAt !== null &&
         worker.startedAt !== undefined &&
@@ -315,6 +327,7 @@ function projectWorkers(
       return {
         dispatchId: tracker.text(worker.dispatchId, PLUGIN_WORKFLOW_ID_MAX),
         taskId: tracker.nullableText(worker.taskId, PLUGIN_WORKFLOW_ID_MAX),
+        botId: resolvedBotId,
         title: tracker.text(worker.title, PLUGIN_WORKFLOW_TITLE_MAX),
         state,
         agent: tracker.nullableText(worker.agent, PLUGIN_WORKFLOW_LABEL_MAX),
@@ -388,8 +401,12 @@ export async function projectPluginWorkflowSnapshot<
 
   const workflowSummary = projectWorkflowSummary(config, tracker)
   const projectedItems: PluginWorkflowSnapshotItem[] = []
+  const itemByBotAndDispatch = new Map<string, { number: number; settledAt: number | null }>()
   const itemByDispatch = new Map<string, { number: number; settledAt: number | null }>()
-  const workersByDispatch = new Map<string, WorkflowSnapshotWorkerRecord>()
+  const workersByDispatch = new Map<
+    string,
+    { worker: WorkflowSnapshotWorkerRecord; botId: string | null }
+  >()
 
   let bots: readonly WorkflowSnapshotBotRecord[] = []
   try {
@@ -421,8 +438,10 @@ export async function projectPluginWorkflowSnapshot<
             for (const link of view.links) {
               if (link.kind === 'dispatch') {
                 const info = { number: view.number, settledAt: link.settledAt ?? null }
+                itemByBotAndDispatch.set(`${bot.id}:${link.ref}`, info)
                 itemByDispatch.set(link.ref, info)
                 if (link.latest) {
+                  itemByBotAndDispatch.set(`${bot.id}:${link.latest}`, info)
                   itemByDispatch.set(link.latest, info)
                 }
               }
@@ -439,7 +458,7 @@ export async function projectPluginWorkflowSnapshot<
           const workers = await source.listBotWorkers(bot.id)
           for (const worker of workers) {
             if (worker.dispatchId.trim()) {
-              workersByDispatch.set(worker.dispatchId, worker)
+              workersByDispatch.set(worker.dispatchId, { worker, botId: bot.id })
             }
           }
         } catch {
@@ -462,7 +481,13 @@ export async function projectPluginWorkflowSnapshot<
   })
 
   const items = tracker.slice(projectedItems, itemLimit)
-  const workers = projectWorkers(workersByDispatch, itemByDispatch, workerLimit, tracker)
+  const workers = projectWorkers(
+    workersByDispatch,
+    itemByBotAndDispatch,
+    itemByDispatch,
+    workerLimit,
+    tracker
+  )
   const partial = unavailableSources.length > 0
 
   return {

@@ -49,7 +49,9 @@ function makeFakeRuntime(
 
 describe('sendReviewNotesToBotTarget', () => {
   it('delivers notes directly to the explicit bound chatId and wakes the bot session', async () => {
-    const { runtime, inserted, notified } = makeFakeRuntime()
+    const { runtime, inserted, notified } = makeFakeRuntime({
+      itemByNumber: { 7: { ownerBotId: 'bot-1', chatId: 'chat-side-1' } }
+    })
     const target: ReviewNoteTarget = {
       bot: 'reviewbot',
       chatId: 'chat-side-1',
@@ -182,6 +184,44 @@ describe('sendReviewNotesToBotTarget', () => {
       }
     )
     expect(wrongOwner).toMatchObject({ ok: false, code: 'item_mismatch' })
+    expect(inserted).toHaveLength(0)
+    expect(notified).toHaveLength(0)
+  })
+
+  it('verifies itemNumber ownership even when chatId is also present', async () => {
+    const { runtime, inserted, notified } = makeFakeRuntime({
+      itemByNumber: { 99: { ownerBotId: 'other-bot', chatId: 'other-chat' } }
+    })
+
+    const missingWithChat = await sendReviewNotesToBotTarget(
+      runtime,
+      { worktreePath: '/ws/review', formattedNotes: 'Note' },
+      {
+        readTarget: async () => ({
+          bot: 'ReviewBot',
+          chatId: 'chat-side-1',
+          itemNumber: 404,
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }),
+        resolveBotMailSession: async (_rt, _bot, chatId) => chatId
+      }
+    )
+    expect(missingWithChat).toMatchObject({ ok: false, code: 'item_mismatch' })
+
+    const wrongOwnerWithChat = await sendReviewNotesToBotTarget(
+      runtime,
+      { worktreePath: '/ws/review', formattedNotes: 'Note' },
+      {
+        readTarget: async () => ({
+          bot: 'ReviewBot',
+          chatId: 'chat-side-1',
+          itemNumber: 99,
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }),
+        resolveBotMailSession: async (_rt, _bot, chatId) => chatId
+      }
+    )
+    expect(wrongOwnerWithChat).toMatchObject({ ok: false, code: 'item_mismatch' })
     expect(inserted).toHaveLength(0)
     expect(notified).toHaveLength(0)
   })

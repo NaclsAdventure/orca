@@ -104,5 +104,17 @@ export const DEVFLOW_COMMAND_SPECS: CommandSpec[] = [
     summary: 'Remove the bound bot review target for a workspace',
     usage: 'orca devflow review-target clear --worktree <path-or-selector> [--json]',
     allowedFlags: [...GLOBAL_FLAGS, 'worktree']
+  },
+  {
+    path: ['devflow', 'workflow-config', 'apply-patch'],
+    summary:
+      'Deep-merge, validate, and atomically apply a JSON patch to local workflow-config.json',
+    usage: 'orca devflow workflow-config apply-patch --patch-file <path> [--dry-run] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'patch-file', 'dry-run'],
+    booleanFlags: ['dry-run'],
+    notes: [
+      'Deep-merges plain objects so unknown keys at root and inside nested sections (such as workflow) are preserved.',
+      'Pass --dry-run to validate and preview the merged JSON without writing to disk.'
+    ]
   }
 ]
