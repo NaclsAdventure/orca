@@ -4,7 +4,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_WORKFLOW_CONFIG,
-  formatWorkflowConfigPreambleSection
+  DEFAULT_WORKFLOW_DEFINITION,
+  formatWorkflowConfigPreambleSection,
+  parseWorkflowConfigJson,
+  resolveEffectiveWorkflow
 } from '#shared/workflow-config/workflow-config-contract'
 import { botFocusEnabled, BOT_FOCUS_ENV } from '../bots/focus/bot-focus-rules'
 import { botRulesBlock, botRulesCacheSizeForTests } from '../bots/turns/bot-preamble'
@@ -142,5 +145,90 @@ describe('workflow-config store', () => {
     const finalState = await readWorkflowConfig(env)
     expect(finalState.error).toBeUndefined()
     expect(finalState.config.extraRules).toHaveLength(1)
+  })
+
+  it('validates ticketPatterns and workflow stages backward-compatibly and falls back to default workflow', () => {
+    const legacy = parseWorkflowConfigJson(
+      JSON.stringify({
+        botFocusEnabled: true,
+        notifications: { enabled: true, onNeedsYou: true, onWorkerDone: false }
+      })
+    )
+    expect(legacy.ok).toBe(true)
+    if (legacy.ok) {
+      expect(legacy.config.workflow).toBeUndefined()
+      expect(legacy.config.ticketPatterns).toBeUndefined()
+      expect(resolveEffectiveWorkflow(legacy.config)).toEqual(DEFAULT_WORKFLOW_DEFINITION)
+    }
+
+    const valid = parseWorkflowConfigJson(
+      JSON.stringify({
+        ticketPatterns: ['\\bREQ-\\d{3,6}\\b'],
+        workflow: {
+          name: 'Fast Flow',
+          stages: [
+            { id: 'build', label: 'Build', modelRole: 'coding', checklist: ['Run unit tests'] },
+            { id: 'gate', label: 'Gate', modelRole: 'review', requiresHumanGate: true }
+          ]
+        }
+      })
+    )
+    expect(valid.ok).toBe(true)
+    if (valid.ok) {
+      expect(valid.config.ticketPatterns).toEqual(['\\bREQ-\\d{3,6}\\b'])
+      expect(resolveEffectiveWorkflow(valid.config).name).toBe('Fast Flow')
+    }
+
+    expect(parseWorkflowConfigJson(JSON.stringify({ ticketPatterns: ['[unclosed'] })).ok).toBe(
+      false
+    )
+    expect(parseWorkflowConfigJson(JSON.stringify({ ticketPatterns: ['.*'] })).ok).toBe(false)
+    expect(
+      parseWorkflowConfigJson(
+        JSON.stringify({
+          workflow: {
+            name: 'Dupes',
+            stages: [
+              { id: 'same', label: 'One' },
+              { id: 'same', label: 'Two' }
+            ]
+          }
+        })
+      ).ok
+    ).toBe(false)
+  })
+
+  it('hot-reloads customized workflow stages directly into bot-preamble rules', async () => {
+    const prevEnv = process.env[WORKFLOW_CONFIG_ENV]
+    process.env[WORKFLOW_CONFIG_ENV] = configPath
+    try {
+      const saved = await saveWorkflowConfigText(
+        JSON.stringify({
+          ticketPatterns: ['\\bTASK-\\d+\\b'],
+          workflow: {
+            name: 'Release Train',
+            stages: [
+              { id: 'plan', label: 'Plan', description: 'Outline approach' },
+              { id: 'code', label: 'Code', modelRole: 'coding', checklist: ['Run typecheck'] },
+              { id: 'gate', label: 'Ship Gate', modelRole: 'review', requiresHumanGate: true }
+            ]
+          }
+        })
+      )
+      expect(saved.ok).toBe(true)
+      const block = botRulesBlock('codex')
+      expect(block).toContain(
+        'Workflow (Release Train): Plan -> Code [coding] -> Ship Gate [review, human-gate]'
+      )
+      expect(block).toContain('Stage Code: checklist: Run typecheck')
+      expect(block).toContain('Stage Ship Gate: pause for human approval before advancing')
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env[WORKFLOW_CONFIG_ENV]
+      } else {
+        process.env[WORKFLOW_CONFIG_ENV] = prevEnv
+      }
+      resetWorkflowConfigCacheForTests()
+    }
   })
 })

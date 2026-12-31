@@ -18,6 +18,23 @@ export type WorkflowNotificationsConfig = {
   onWorkerFailed: boolean
 }
 
+export type WorkflowStageModelRole = 'coding' | 'review' | 'default'
+
+export type WorkflowStage = {
+  id: string
+  label: string
+  description?: string
+  modelRole?: WorkflowStageModelRole
+  requiresHumanGate?: boolean
+  checklist?: string[]
+  matchKeywords?: string[]
+}
+
+export type WorkflowDefinition = {
+  name: string
+  stages: WorkflowStage[]
+}
+
 export type WorkflowConfig = {
   botFocusEnabled?: boolean
   notifications: WorkflowNotificationsConfig
@@ -25,6 +42,8 @@ export type WorkflowConfig = {
     coding?: WorkflowAgentRoute
     review?: WorkflowAgentRoute
   }
+  ticketPatterns?: string[]
+  workflow?: WorkflowDefinition
   checklist?: string[]
   extraRules?: string[]
 }
@@ -97,6 +116,56 @@ export const DEFAULT_WORKFLOW_NOTIFICATIONS: WorkflowNotificationsConfig = {
   onWorkerFailed: true
 }
 
+export const DEFAULT_WORKFLOW_DEFINITION: WorkflowDefinition = {
+  name: 'Standard Delivery Flow',
+  stages: [
+    {
+      id: 'explore-plan',
+      label: 'Explore & Plan',
+      description: 'Understand requirements, inspect code, and align on a plan.',
+      modelRole: 'default',
+      requiresHumanGate: false,
+      checklist: ['Confirm scope, constraints, and target workspace before editing.'],
+      matchKeywords: ['plan', 'design', 'spec', 'explore', 'investigate', 'research', 'triage']
+    },
+    {
+      id: 'implement-verify',
+      label: 'Implement & Verify',
+      description: 'Implement changes and run targeted verification checks.',
+      modelRole: 'coding',
+      requiresHumanGate: false,
+      checklist: ['Run targeted typecheck and tests for changed files.'],
+      matchKeywords: ['implement', 'fix', 'build', 'feat', 'refactor', 'code', 'test', 'verify']
+    },
+    {
+      id: 'review',
+      label: 'Review',
+      description: 'Independent code review, risk check, and simplification.',
+      modelRole: 'review',
+      requiresHumanGate: true,
+      checklist: ['Audit diff for regressions, edge cases, and unnecessary complexity.'],
+      matchKeywords: ['review', 'audit', 'pr', 'diff', 'check']
+    },
+    {
+      id: 'ready-to-submit',
+      label: 'Ready to Submit',
+      description: 'Final human approval gate before merge, push, or submit.',
+      modelRole: 'default',
+      requiresHumanGate: true,
+      checklist: ['Confirm release readiness and obtain final sign-off.'],
+      matchKeywords: ['submit', 'merge', 'release', 'deploy', 'ship', 'push', 'approve']
+    },
+    {
+      id: 'done',
+      label: 'Done',
+      description: 'Completed and delivered with concise summary.',
+      modelRole: 'default',
+      requiresHumanGate: false,
+      matchKeywords: ['done', 'completed', 'closed', 'merged', 'shipped']
+    }
+  ]
+}
+
 export const DEFAULT_WORKFLOW_CONFIG: WorkflowConfig = {
   notifications: { ...DEFAULT_WORKFLOW_NOTIFICATIONS }
 }
@@ -108,11 +177,26 @@ export const SAMPLE_WORKFLOW_CONFIG: WorkflowConfig = {
     coding: { agent: 'codex', effort: 'high' },
     review: { agent: 'claude', effort: 'high' }
   },
+  workflow: DEFAULT_WORKFLOW_DEFINITION,
   checklist: [
     'Verify workspace VCS type (Git vs Perforce) before running VCS commands.',
     'Run targeted typecheck and unit tests before reporting completion.'
   ],
   extraRules: ['Keep worker reports concise: what changed, what was verified, what remains.']
+}
+
+const MAX_REGEX_PATTERN_LENGTH = 200
+
+function isWorkflowStageModelRole(value: unknown): value is WorkflowStageModelRole {
+  return value === 'coding' || value === 'review' || value === 'default'
+}
+
+/** Return the active workflow definition: custom if configured, else the built-in default flow. */
+export function resolveEffectiveWorkflow(config: WorkflowConfig): WorkflowDefinition {
+  if (config.workflow && config.workflow.stages.length > 0) {
+    return config.workflow
+  }
+  return DEFAULT_WORKFLOW_DEFINITION
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -181,6 +265,86 @@ function parseStringList(value: unknown, field: string): string[] | undefined {
   return items.length > 0 ? items : undefined
 }
 
+function parseTicketPatterns(value: unknown): string[] | undefined {
+  const patterns = parseStringList(value, 'ticketPatterns')
+  if (!patterns) {
+    return undefined
+  }
+  for (let i = 0; i < patterns.length; i += 1) {
+    const pattern = patterns[i]!
+    if (pattern.length > MAX_REGEX_PATTERN_LENGTH) {
+      throw new Error(`ticketPatterns[${i}] exceeds ${MAX_REGEX_PATTERN_LENGTH} characters`)
+    }
+    try {
+      const compiled = new RegExp(pattern, 'i')
+      if (compiled.test('')) {
+        throw new Error(`ticketPatterns[${i}] must not match empty strings`)
+      }
+    } catch (error) {
+      throw new Error(`ticketPatterns[${i}] invalid regex: ${errorMessage(error)}`)
+    }
+  }
+  return patterns
+}
+
+function parseWorkflowStage(value: unknown, index: number, seenIds: Set<string>): WorkflowStage {
+  const prefix = `workflow.stages[${index}]`
+  if (!isPlainObject(value)) {
+    throw new Error(`${prefix} must be an object`)
+  }
+  const id = optionalNonEmptyString(value.id, `${prefix}.id`)
+  if (!id) {
+    throw new Error(`${prefix}.id must be a non-empty string`)
+  }
+  if (seenIds.has(id)) {
+    throw new Error(`${prefix}.id "${id}" is duplicated`)
+  }
+  seenIds.add(id)
+  const label = optionalNonEmptyString(value.label, `${prefix}.label`)
+  if (!label) {
+    throw new Error(`${prefix}.label must be a non-empty string`)
+  }
+  const description = optionalNonEmptyString(value.description, `${prefix}.description`)
+  let modelRole: WorkflowStageModelRole | undefined
+  if (value.modelRole !== undefined) {
+    if (!isWorkflowStageModelRole(value.modelRole)) {
+      throw new Error(`${prefix}.modelRole must be one of: coding, review, default`)
+    }
+    modelRole = value.modelRole
+  }
+  const requiresHumanGate = optionalBoolean(value.requiresHumanGate, `${prefix}.requiresHumanGate`)
+  const checklist = parseStringList(value.checklist, `${prefix}.checklist`)
+  const matchKeywords = parseStringList(value.matchKeywords, `${prefix}.matchKeywords`)
+  return {
+    id,
+    label,
+    ...(description ? { description } : {}),
+    ...(modelRole ? { modelRole } : {}),
+    ...(requiresHumanGate !== undefined ? { requiresHumanGate } : {}),
+    ...(checklist ? { checklist } : {}),
+    ...(matchKeywords ? { matchKeywords } : {})
+  }
+}
+
+function parseWorkflowDefinition(value: unknown): WorkflowDefinition | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  if (!isPlainObject(value)) {
+    throw new Error('workflow must be an object')
+  }
+  const name = optionalNonEmptyString(value.name, 'workflow.name')
+  if (!name) {
+    throw new Error('workflow.name must be a non-empty string')
+  }
+  if (!Array.isArray(value.stages) || value.stages.length === 0) {
+    throw new Error('workflow.stages must be a non-empty array')
+  }
+  const seenIds = new Set<string>()
+  const stages = value.stages.map((stage, index) => parseWorkflowStage(stage, index, seenIds))
+  return { name, stages }
+}
+
 /** Validate and normalize raw JSON text into a `WorkflowConfig`. */
 export function parseWorkflowConfigJson(
   rawText: string
@@ -230,6 +394,8 @@ export function parseWorkflowConfigJson(
         routing = { ...(coding ? { coding } : {}), ...(review ? { review } : {}) }
       }
     }
+    const ticketPatterns = parseTicketPatterns(parsed.ticketPatterns)
+    const workflow = parseWorkflowDefinition(parsed.workflow)
     const checklist = parseStringList(parsed.checklist, 'checklist')
     const extraRules = parseStringList(parsed.extraRules, 'extraRules')
     return {
@@ -238,6 +404,8 @@ export function parseWorkflowConfigJson(
         ...(botFocusEnabled !== undefined ? { botFocusEnabled } : {}),
         notifications,
         ...(routing ? { routing } : {}),
+        ...(ticketPatterns ? { ticketPatterns } : {}),
+        ...(workflow ? { workflow } : {}),
         ...(checklist ? { checklist } : {}),
         ...(extraRules ? { extraRules } : {})
       }
@@ -259,9 +427,39 @@ function formatRouteLine(label: string, route: WorkflowAgentRoute): string {
   return `${label}: ${parts.join(', ')}`
 }
 
-/** Format user-configured local routing, checklist, and extra rules for bot preamble injection. */
+function formatWorkflowStageStep(stage: WorkflowStage): string {
+  const tags: string[] = []
+  if (stage.modelRole && stage.modelRole !== 'default') {
+    tags.push(stage.modelRole)
+  }
+  if (stage.requiresHumanGate) {
+    tags.push('human-gate')
+  }
+  return tags.length > 0 ? `${stage.label} [${tags.join(', ')}]` : stage.label
+}
+
+/** Format user-configured local workflow stages, routing, checklist, and extra rules for bot preamble injection. */
 export function formatWorkflowConfigPreambleSection(config: WorkflowConfig): string | null {
   const lines: string[] = []
+  if (config.workflow && config.workflow.stages.length > 0) {
+    const chain = config.workflow.stages.map(formatWorkflowStageStep).join(' -> ')
+    lines.push(`- Workflow (${config.workflow.name}): ${chain}`)
+    for (const stage of config.workflow.stages) {
+      const details: string[] = []
+      if (stage.description) {
+        details.push(stage.description)
+      }
+      if (stage.requiresHumanGate) {
+        details.push('pause for human approval before advancing')
+      }
+      if (stage.checklist && stage.checklist.length > 0) {
+        details.push(`checklist: ${stage.checklist.join('; ')}`)
+      }
+      if (details.length > 0) {
+        lines.push(`  - Stage ${stage.label}: ${details.join(' | ')}`)
+      }
+    }
+  }
   if (config.routing?.coding) {
     lines.push(`- Routing (${formatRouteLine('coding', config.routing.coding)})`)
   }
