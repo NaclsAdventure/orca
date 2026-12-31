@@ -100,6 +100,7 @@ export type UiViewHistory =
   | 'terminal'
   | 'settings'
   | 'tasks'
+  | 'workflow'
   | 'activity'
   | 'automations'
   | 'space'
@@ -155,6 +156,7 @@ export type UISliceCore = {
   previousViewBeforeSkills: Exclude<UiViewHistory, 'skills'>
   previousViewBeforeMobile: Exclude<UiViewHistory, 'mobile'>
   previousViewBeforePlugins: Exclude<UiViewHistory, 'plugins'>
+  previousViewBeforeWorkflow: Exclude<UiViewHistory, 'workflow'>
   previousViewBeforeArtifacts: Exclude<UiViewHistory, 'artifacts'>
   setActiveView: (view: UISliceCore['activeView']) => void
   taskPageData: TaskPageData
@@ -236,6 +238,8 @@ export type UISliceCore = {
   closeMobilePage: () => void
   openPluginsPage: () => void
   closePluginsPage: () => void
+  openWorkflowPage: () => void
+  closeWorkflowPage: () => void
   pendingRevealWorktree: PendingSidebarWorktreeReveal | null
   pendingRevealSidebarRow: PendingSidebarRowReveal | null
   revealWorktreeInSidebar: (

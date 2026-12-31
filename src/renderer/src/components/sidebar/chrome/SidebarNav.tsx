@@ -1,6 +1,6 @@
 import { UnifiedNewButton } from './UnifiedNewButton'
 import React from 'react'
-import { BookOpen, CalendarClock, EyeOff, Files, Search, Smartphone } from 'lucide-react'
+import { BookOpen, CalendarClock, EyeOff, Files, Kanban, Search, Smartphone } from 'lucide-react'
 import { useAppStore } from '@/store/index'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { cn } from '@/lib/class-names'
@@ -93,6 +93,7 @@ const SidebarNav = React.memo(function SidebarNav({
   }, [projectClaim, projectScoped, repos])
   const worktreePaletteShortcutCombos = useShortcutKeyComboDetails('worktree.palette')
   const openAutomationsPage = appStoreActions.openAutomationsPage
+  const openWorkflowPage = appStoreActions.openWorkflowPage
   const openMobilePage = appStoreActions.openMobilePage
   const openArtifactsPage = appStoreActions.openArtifactsPage
   const openSkillsPage = appStoreActions.openSkillsPage
@@ -115,6 +116,7 @@ const SidebarNav = React.memo(function SidebarNav({
     shouldShowSkillsButton(settings)
   )
   const automationsActive = highlightedPage === 'automations'
+  const workflowActive = highlightedPage === 'workflow'
   // With the experimental rail on, Tasks, Automations, Artifacts, Skills and Orca Mobile live on the rail instead.
   const appRailVisible = useAppStore(selectAppRailVisible)
   const mobileActive = highlightedPage === 'mobile'
@@ -252,6 +254,29 @@ const SidebarNav = React.memo(function SidebarNav({
               </ContextMenuTrigger>
               <HideSidebarMenu onHide={hideSkillsButton} />
             </ContextMenu>
+          ) : null}
+          {!appRailVisible ? (
+            <button
+              type="button"
+              data-workspace-board-dismiss=""
+              onClick={openWorkflowPage}
+              aria-current={workflowActive ? 'page' : undefined}
+              className={cn(
+                'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] font-medium tracking-tight transition-colors',
+                workflowActive
+                  ? 'bg-worktree-sidebar-accent text-worktree-sidebar-accent-foreground'
+                  : 'text-worktree-sidebar-foreground/60 hover:bg-worktree-sidebar-foreground/8'
+              )}
+            >
+              <Kanban
+                className={cn(
+                  'size-4 shrink-0',
+                  !workflowActive && SIDEBAR_NAV_DIMMED_ICON_CLASS_NAME
+                )}
+                strokeWidth={workflowActive ? 2.25 : 1.75}
+              />
+              <span className="flex-1">{t('components.workflowBoard.navLabel', 'Workflow')}</span>
+            </button>
           ) : null}
           {showAutomationsButton && !appRailVisible ? (
             <ContextMenu>

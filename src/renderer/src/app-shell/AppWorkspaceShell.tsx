@@ -63,6 +63,7 @@ const ArtifactsPage = lazy(() => import('../components/artifacts/ArtifactsPage')
 const WorkspaceSpacePage = lazy(() => import('../components/workspace-space/WorkspaceSpacePage'))
 const MobilePage = lazy(() => import('../components/mobile/MobilePage'))
 const PluginsPage = lazy(() => import('../components/plugins/PluginsPage'))
+const WorkflowBoardPage = lazy(() => import('../features/workflow-board/WorkflowBoardPage'))
 const Terminal = lazy(
   withTerminalWebglPrime(() => import('../components/terminal/workbench/Terminal'))
 )
@@ -188,6 +189,7 @@ function ActivePage({
       {activeView === 'space' ? <WorkspaceSpacePage /> : null}
       {activeView === 'mobile' ? <MobilePage /> : null}
       {activeView === 'plugins' ? <PluginsPage /> : null}
+      {activeView === 'workflow' ? <WorkflowBoardPage /> : null}
       <BotDialogMounts />
       {windowUsesUnifiedSidebar(unifiedSidebar) && startPageShown ? <StartPageSidebarTour /> : null}
       {startPages.map((page) =>

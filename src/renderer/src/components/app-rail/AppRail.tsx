@@ -5,6 +5,7 @@ import {
   BookOpen,
   CalendarClock,
   Files,
+  Kanban,
   Layers,
   List,
   PanelLeftDashed,
@@ -239,6 +240,8 @@ export function AppRail({
   // The list rows' labels and icons, so the rail reads the same.
   const destinationLabel = (id: AppRailDestinationId): string => {
     switch (id) {
+      case 'workflow':
+        return t('components.workflowBoard.navLabel', 'Workflow')
       case 'tasks':
         return t('auto.components.sidebar.SidebarNav.fee535205b', 'Tasks')
       case 'automations':
@@ -261,6 +264,8 @@ export function AppRail({
   ): React.ReactNode => {
     const props = { size, strokeWidth, className, 'aria-hidden': true }
     switch (id) {
+      case 'workflow':
+        return <Kanban {...props} />
       case 'tasks':
         return <List {...props} />
       case 'automations':
@@ -277,7 +282,10 @@ export function AppRail({
   }
   const shownDestinationSet = new Set<AppRailDestinationId>(shownDestinations)
   const customizeRows: AppRailCustomizeRow[] = APP_RAIL_DESTINATION_IDS.filter(
-    (id) => (id !== 'plugins' || !isWebClientLocation()) && (id !== 'skills' || skillsPageAvailable)
+    (id) =>
+      id !== 'workflow' &&
+      (id !== 'plugins' || !isWebClientLocation()) &&
+      (id !== 'skills' || skillsPageAvailable)
   ).map((id) => ({
     id,
     label: destinationLabel(id),

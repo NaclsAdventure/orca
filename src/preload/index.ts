@@ -103,6 +103,7 @@ import { mobileApi } from './api/mobile/mobile-bridge'
 import { agentStatusApi } from './api/agent-status/agent-status-bridge'
 import { speechApi } from './api/speech/speech-bridge'
 import { reviewBridgeApi } from './api/review-bridge'
+import { workflowBoardApi } from './api/workflow-board-bridge'
 
 installBrowserFindListener()
 
@@ -227,7 +228,8 @@ const api = {
   mobile: mobileApi,
   agentStatus: agentStatusApi,
   speech: speechApi,
-  reviewBridge: reviewBridgeApi
+  reviewBridge: reviewBridgeApi,
+  workflowBoard: workflowBoardApi
 } satisfies PreloadApi
 
 if (process.contextIsolated) {

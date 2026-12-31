@@ -62,6 +62,7 @@ export function createUiTaskActions(set: AppStoreSet, get: AppStoreGet): Partial
     pendingSkillsSharedView: false,
     previousViewBeforeMobile: 'terminal',
     previousViewBeforePlugins: 'terminal',
+    previousViewBeforeWorkflow: 'terminal',
     previousViewBeforeArtifacts: 'terminal',
     setActiveView: (view) => set({ activeView: view }),
     taskPageData: {},

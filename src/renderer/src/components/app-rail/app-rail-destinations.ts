@@ -18,6 +18,7 @@ const DESTINATION_VISIBLE: Record<
   AppRailDestinationId,
   (settings: AppState['settings']) => boolean
 > = {
+  workflow: () => true,
   tasks: (settings) => settings?.showTasksButton !== false,
   automations: shouldShowAutomationsButton,
   artifacts: shouldShowArtifactsButton,
@@ -27,14 +28,16 @@ const DESTINATION_VISIBLE: Record<
 }
 
 // The settings Settings' "Show … button" switches write, so Customize persists through the same path.
-const DESTINATION_SETTING: Record<
-  AppRailDestinationId,
-  | 'showTasksButton'
-  | 'showAutomationsButton'
-  | 'showArtifactsButton'
-  | 'showSkillsButton'
-  | 'showPluginsButton'
-  | 'showMobileButton'
+const DESTINATION_SETTING: Partial<
+  Record<
+    AppRailDestinationId,
+    | 'showTasksButton'
+    | 'showAutomationsButton'
+    | 'showArtifactsButton'
+    | 'showSkillsButton'
+    | 'showPluginsButton'
+    | 'showMobileButton'
+  >
 > = {
   tasks: 'showTasksButton',
   automations: 'showAutomationsButton',
@@ -46,10 +49,14 @@ const DESTINATION_SETTING: Record<
 
 /** Show or hide a rail page. Like Settings' switch, hiding the current page leaves it open; only the button goes. */
 export function setRailDestinationShown(id: AppRailDestinationId, shown: boolean): void {
-  appStoreActions.updateAppRailPreferences({ [DESTINATION_SETTING[id]]: shown })
+  const key = DESTINATION_SETTING[id]
+  if (key) {
+    appStoreActions.updateAppRailPreferences({ [key]: shown })
+  }
 }
 
 const DESTINATION_OPEN: Record<AppRailDestinationId, (state: AppState) => void> = {
+  workflow: (state) => state.openWorkflowPage(),
   tasks: (state) => state.openTaskPage(),
   automations: (state) => state.openAutomationsPage(),
   artifacts: (state) => state.openArtifactsPage(),
@@ -69,8 +76,9 @@ export function isRailDestinationShown(
   if (id === 'skills' && !s.settings?.skillsPageAvailable) {
     return false
   }
+  const key = DESTINATION_SETTING[id]
   return (
-    s.appRailPreview?.preferences[DESTINATION_SETTING[id]] ?? DESTINATION_VISIBLE[id](s.settings)
+    (key ? s.appRailPreview?.preferences[key] : undefined) ?? DESTINATION_VISIBLE[id](s.settings)
   )
 }
 

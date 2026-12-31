@@ -193,6 +193,21 @@ export function createUiViewActions(set: AppStoreSet, get: AppStoreGet): Partial
     closePluginsPage: () =>
       set((state) => ({
         activeView: state.previousViewBeforePlugins
+      })),
+    openWorkflowPage: () => {
+      if (!isMainWindow()) {
+        routeAppViewToMainWindow({ view: 'workflow' })
+        return
+      }
+      set((state) => ({
+        activeView: 'workflow',
+        previousViewBeforeWorkflow:
+          state.activeView === 'workflow' ? state.previousViewBeforeWorkflow : state.activeView
+      }))
+    },
+    closeWorkflowPage: () =>
+      set((state) => ({
+        activeView: state.previousViewBeforeWorkflow
       }))
   }
 }

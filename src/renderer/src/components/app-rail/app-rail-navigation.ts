@@ -10,6 +10,7 @@ import { selectSidebarShowingAgents } from '@/lib/activity-center-enabled'
 type PageCloseActions = Pick<
   UISlice,
   | 'closeTaskPage'
+  | 'closeWorkflowPage'
   | 'closeAutomationsPage'
   | 'closeArtifactsPage'
   | 'closeSkillsPage'
@@ -27,6 +28,7 @@ export type RailNavigationStore = {
 }
 
 const CLOSE_PAGE: Record<Exclude<UISlice['activeView'], 'terminal'>, keyof PageCloseActions> = {
+  workflow: 'closeWorkflowPage',
   tasks: 'closeTaskPage',
   automations: 'closeAutomationsPage',
   artifacts: 'closeArtifactsPage',

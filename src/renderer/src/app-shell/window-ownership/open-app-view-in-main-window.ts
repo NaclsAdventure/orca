@@ -54,6 +54,9 @@ function applyMainWindowViewRequest(
     case 'plugins':
       store.openPluginsPage()
       return
+    case 'workflow':
+      store.openWorkflowPage()
+      return
     case 'activity':
       store.openActivityPage()
       return
