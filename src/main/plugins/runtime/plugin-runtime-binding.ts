@@ -32,6 +32,10 @@ import {
   type PluginWorkspaceContext,
   type PluginWorkspaceTerminal
 } from '../workers/host-api/plugin-workspace-projection'
+import {
+  projectPluginWorkflowSnapshotFromRuntime,
+  type RuntimeWorkflowSource
+} from '../workers/host-api/workflow-snapshot-projection'
 
 type PluginEvents = {
   emitEvent(event: PluginEventName, payload: unknown): void
@@ -41,6 +45,7 @@ type PluginEvents = {
 
 type RuntimeDelegateSource = {
   parts: {
+    bots?: RuntimeWorkflowSource['bots']
     events: { mobileNotifications: Pick<RuntimeMobileNotificationController, 'dispatchPlugin'> }
     host: { requireStore(): { getSettings(): { notifications?: NotificationSettings } } }
     crew: Pick<CrewActivityPart, 'listAgentTasksByPaneKey'>
@@ -103,7 +108,13 @@ export function pluginRuntimeDelegate(
         ? { delivered: false }
         : runtime.parts.events.mobileNotifications.dispatchPlugin(input),
     listAgentStatuses: agentStatuses,
-    listAgentTaskTitles: pluginAgentTaskTitles(() => runtime.parts.crew.listAgentTasksByPaneKey())
+    listAgentTaskTitles: pluginAgentTaskTitles(() => runtime.parts.crew.listAgentTasksByPaneKey()),
+    ...(runtime.parts.bots
+      ? {
+          readWorkflowSnapshot: () =>
+            projectPluginWorkflowSnapshotFromRuntime({ bots: runtime.parts.bots! })
+        }
+      : {})
   }
 }
 

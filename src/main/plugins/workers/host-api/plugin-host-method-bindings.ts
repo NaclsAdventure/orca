@@ -39,6 +39,7 @@ import {
 import type { PluginAppearanceService } from '../../appearance/plugin-appearance-service'
 import type { PluginEditorTypographySource } from '../../appearance/plugin-editor-typography'
 import { PluginHostCallError } from './plugin-host-call-scope'
+import type { PluginWorkflowSnapshot } from '#shared/plugins/workers/plugin-host-api-workflow-methods'
 import type {
   PluginActionConfirmation,
   PluginConfirmationSubject
@@ -83,6 +84,8 @@ export type PluginHostServices = {
   /** The title of the orchestration task each pane runs, by pane key (`tabId:leafId`); absent
    *  where no runtime dispatches tasks. */
   listAgentTaskTitles?(): ReadonlyMap<string, string>
+  /** Read-only bounded workflow snapshot projection for panel plugins holding `workflow:read`. */
+  readWorkflowSnapshot?(): Promise<PluginWorkflowSnapshot>
   sendTerminalText(
     terminalId: string,
     action: { text: string; enter: boolean }
@@ -270,6 +273,12 @@ const HANDLERS: Record<PluginHostMethodName, BoundPluginHostMethod> = {
   'files.saveAs': bind(api['files.saveAs'], async (params, { pluginId, services, scope }) => {
     const saved = await requireDesktop(services).saveFile(pluginId, params, scope)
     return { status: saved ? ('saved' as const) : ('cancelled' as const) }
+  }),
+  'workflow.readSnapshot': bind(api['workflow.readSnapshot'], async (_params, { services }) => {
+    if (!services.readWorkflowSnapshot) {
+      throw new PluginHostCallError('unavailable', 'workflow snapshot service is unavailable')
+    }
+    return services.readWorkflowSnapshot()
   }),
   ...PLUGIN_PANEL_BRIDGE_HANDLERS,
   ...PLUGIN_STATUS_BAR_HANDLERS,

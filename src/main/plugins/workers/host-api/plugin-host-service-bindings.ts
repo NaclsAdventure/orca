@@ -17,6 +17,7 @@ import {
   type PluginAgentStatusRow,
   type PluginListedTerminal
 } from './plugin-workspace-projection'
+import type { PluginWorkflowSnapshot } from '#shared/plugins/workers/plugin-host-api-workflow-methods'
 import type { PluginAppearanceService } from '../../appearance/plugin-appearance-service'
 import type { PluginEditorTypographySource } from '../../appearance/plugin-editor-typography'
 
@@ -47,6 +48,8 @@ export type PluginRuntimeDelegate = {
   listAgentStatuses?(): readonly PluginAgentStatusRow[]
   /** Dispatched orchestration task titles by pane key; absent where no runtime dispatches tasks. */
   listAgentTaskTitles?(): ReadonlyMap<string, string>
+  /** Read-only bounded workflow snapshot projection; absent where no bot runtime is bound. */
+  readWorkflowSnapshot?(): Promise<PluginWorkflowSnapshot>
   /** The runtime RPC the `orca` CLI calls, in process; absent where none is bound. */
   callRuntime?: PluginRuntimeRpc
 }
@@ -110,6 +113,9 @@ export function bindPluginHostServices(input: {
         return new Map()
       }
     },
+    ...(delegate.readWorkflowSnapshot
+      ? { readWorkflowSnapshot: () => delegate.readWorkflowSnapshot!() }
+      : {}),
     sendTerminalText: async (terminalId, action) => {
       const result = await delegate.sendTerminal(terminalId, action, { inputKind: 'driving' })
       return { accepted: result.accepted }
