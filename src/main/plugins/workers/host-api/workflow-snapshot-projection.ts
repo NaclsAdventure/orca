@@ -93,6 +93,7 @@ export type WorkflowSnapshotSource<
     botId: string
     statuses: readonly BotItemStatus[]
     limit: number
+    activeAtMost: number
     cursor?: { at: number; number: number }
   }): Promise<{ items: readonly TRecord[] }>
   hydrateItemViews(records: readonly TRecord[]): Promise<readonly WorkflowSnapshotItemView[]>
@@ -167,7 +168,7 @@ function projectWorkflowSummary(
   tracker: TruncationTracker
 ): PluginWorkflowSummary {
   const effective = resolveEffectiveWorkflow(config)
-  const isCustom = Boolean(config.workflow && config.workflow.stages.length > 0)
+  const isCustom = effective === config.workflow
   const stages: PluginWorkflowStageSummary[] = tracker
     .slice(effective.stages, PLUGIN_WORKFLOW_STAGES_LIMIT)
     .map((stage) => ({
@@ -193,6 +194,14 @@ function projectWorkflowSummary(
   }
 }
 
+function itemActivityAt(
+  row: Pick<WorkflowSnapshotItemRecord, 'lastActivityAt' | 'snoozedUntil'>
+): number {
+  return row.snoozedUntil !== null && row.snoozedUntil > row.lastActivityAt
+    ? row.snoozedUntil
+    : row.lastActivityAt
+}
+
 async function collectUnsnoozedBotItemRecords<TRecord extends WorkflowSnapshotItemRecord>(
   source: WorkflowSnapshotSource<TRecord>,
   botId: string,
@@ -204,31 +213,40 @@ async function collectUnsnoozedBotItemRecords<TRecord extends WorkflowSnapshotIt
   const unsnoozed: TRecord[] = []
   let cursor: { at: number; number: number } | undefined
   for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+    const isLastPage = pageIndex === maxPages - 1
+    // Probe 1 extra row on the final page to detect true overflow without false positives on exact multiples.
+    const requestLimit = isLastPage ? pageSize + 1 : pageSize
     const page = await source.listBotItemRecords({
       botId,
       statuses: OPEN_ITEM_STATUSES,
-      limit: pageSize,
+      limit: requestLimit,
+      activeAtMost: now,
       ...(cursor ? { cursor } : {})
     })
     const rows = page.items
-    for (const row of rows) {
-      // Filter snoozed records before snapshot caps so snoozed items never crowd out active work.
+    const keptRows = isLastPage && rows.length > pageSize ? rows.slice(0, pageSize) : rows
+    for (const row of keptRows) {
       if (!isBotItemSnoozed(row, now)) {
         unsnoozed.push(row)
       }
     }
+    if (isLastPage) {
+      if (
+        rows.length > pageSize &&
+        rows.slice(pageSize).some((row) => !isBotItemSnoozed(row, now))
+      ) {
+        tracker.truncated = true
+      }
+      return unsnoozed
+    }
     if (rows.length < pageSize) {
       return unsnoozed
     }
-    const last = rows.at(-1)
+    const last = keptRows.at(-1)
     if (!last) {
       return unsnoozed
     }
-    if (pageIndex === maxPages - 1) {
-      tracker.truncated = true
-      return unsnoozed
-    }
-    cursor = { at: last.lastActivityAt, number: last.number }
+    cursor = { at: itemActivityAt(last), number: last.number }
   }
   return unsnoozed
 }
@@ -373,8 +391,15 @@ export async function projectPluginWorkflowSnapshot<
   const itemByDispatch = new Map<string, { number: number; settledAt: number | null }>()
   const workersByDispatch = new Map<string, WorkflowSnapshotWorkerRecord>()
 
+  let bots: readonly WorkflowSnapshotBotRecord[] = []
+  try {
+    bots = source.listBots()
+  } catch {
+    recordUnavailable('bot-records', null, 'read_failed')
+  }
+
   await Promise.all(
-    source.listBots().map(async (bot) => {
+    bots.map(async (bot) => {
       const readItems = async (): Promise<void> => {
         try {
           const unsnoozed = await collectUnsnoozedBotItemRecords(
@@ -470,6 +495,7 @@ export function projectPluginWorkflowSnapshotFromRuntime(
           botId: query.botId,
           statuses: [...query.statuses],
           limit: query.limit,
+          activeAtMost: query.activeAtMost,
           ...(query.cursor ? { cursor: query.cursor } : {}),
           skipCounts: true
         }),

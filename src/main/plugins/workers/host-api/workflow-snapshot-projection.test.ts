@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { PLUGIN_HOST_API, PLUGIN_HOST_API_MINOR } from '#shared/plugins/workers/plugin-host-api'
 import {
   PLUGIN_WORKFLOW_GIST_MAX,
   PLUGIN_WORKFLOW_TITLE_MAX
@@ -117,6 +118,8 @@ describe('workflow.readSnapshot capability & surface gate', () => {
         truncated: false
       })
     })
+    expect(PLUGIN_HOST_API_MINOR).toBe(10)
+    expect(PLUGIN_HOST_API['workflow.readSnapshot'].since).toBe(10)
   })
 })
 
@@ -215,12 +218,19 @@ describe('projectPluginWorkflowSnapshot', () => {
     const source: WorkflowSnapshotSource = {
       readConfig: async () => ({ config: DEFAULT_WORKFLOW_CONFIG }),
       listBots: () => [{ id: 'b1', name: 'Architect' }],
-      listBotItemRecords: async ({ limit, cursor }) => {
-        const start = cursor
-          ? records.findIndex((r) => r.lastActivityAt === cursor.at && r.number === cursor.number) +
-            1
-          : 0
-        return { items: records.slice(start, start + limit) }
+      listBotItemRecords: async ({ limit, activeAtMost, cursor }) => {
+        const activity = (r: WorkflowSnapshotItemRecord) =>
+          Math.max(r.lastActivityAt, r.snoozedUntil ?? r.lastActivityAt)
+        const eligible = records
+          .filter((r) => activity(r) <= activeAtMost)
+          .sort((a, b) => activity(b) - activity(a) || b.number - a.number)
+        const filtered = cursor
+          ? eligible.filter(
+              (r) =>
+                activity(r) < cursor.at || (activity(r) === cursor.at && r.number < cursor.number)
+            )
+          : eligible
+        return { items: filtered.slice(0, limit) }
       },
       hydrateItemViews: async (kept) =>
         kept.flatMap((row) => {
@@ -261,6 +271,115 @@ describe('projectPluginWorkflowSnapshot', () => {
       linkedItemNumber: 2,
       settledAt: NOW - 500
     })
+  })
+
+  it('excludes large snooze volumes via activeAtMost, advances cursor by max(lastActivityAt, snoozedUntil), and detects exact overflow via limit+1', async () => {
+    const activity = (r: WorkflowSnapshotItemRecord) =>
+      Math.max(r.lastActivityAt, r.snoozedUntil ?? r.lastActivityAt)
+
+    const snoozedMany: WorkflowSnapshotItemRecord[] = Array.from({ length: 600 }, (_, i) => ({
+      uid: `snoozed-${i}`,
+      number: 1_000 + i,
+      status: 'needs_you',
+      lastActivityAt: NOW - 100,
+      snoozedUntil: NOW + 60_000 + i
+    }))
+
+    // Expired snooze has snoozedUntil > lastActivityAt to verify cursor advances by max(lastActivityAt, snoozedUntil).
+    const activeExactFour: WorkflowSnapshotItemRecord[] = [
+      {
+        uid: 'a4',
+        number: 4,
+        status: 'working',
+        lastActivityAt: NOW - 9_000,
+        snoozedUntil: NOW - 1_000
+      },
+      {
+        uid: 'a3',
+        number: 3,
+        status: 'working',
+        lastActivityAt: NOW - 8_000,
+        snoozedUntil: NOW - 2_000
+      },
+      { uid: 'a2', number: 2, status: 'working', lastActivityAt: NOW - 3_000, snoozedUntil: null },
+      { uid: 'a1', number: 1, status: 'working', lastActivityAt: NOW - 4_000, snoozedUntil: null }
+    ]
+
+    const makeSource = (
+      activeRows: readonly WorkflowSnapshotItemRecord[]
+    ): WorkflowSnapshotSource => {
+      const all = [...snoozedMany, ...activeRows]
+      return {
+        readConfig: async () => ({ config: DEFAULT_WORKFLOW_CONFIG }),
+        listBots: () => [{ id: 'b1', name: 'Ops' }],
+        listBotItemRecords: async ({ limit, activeAtMost, cursor }) => {
+          const eligible = all
+            .filter((r) => activity(r) <= activeAtMost)
+            .sort((a, b) => activity(b) - activity(a) || b.number - a.number)
+          const filtered = cursor
+            ? eligible.filter(
+                (r) =>
+                  activity(r) < cursor.at || (activity(r) === cursor.at && r.number < cursor.number)
+              )
+            : eligible
+          return { items: filtered.slice(0, limit) }
+        },
+        hydrateItemViews: async (rows) =>
+          rows.map((r) => ({
+            uid: r.uid,
+            number: r.number,
+            title: `PROJ-${r.number}`,
+            status: r.status,
+            links: [],
+            lastActivityAt: r.lastActivityAt,
+            snoozedUntil: r.snoozedUntil
+          })),
+        listBotWorkers: async () => []
+      }
+    }
+
+    // 600 snoozed + exactly 4 active with pageSize=2, maxPagesPerBot=2 -> all 4 returned, truncated=false.
+    const exactSnap = await projectPluginWorkflowSnapshot(makeSource(activeExactFour), {
+      now: NOW,
+      pageSize: 2,
+      maxPagesPerBot: 2,
+      itemLimit: 10
+    })
+    expect(exactSnap.items.map((item) => item.uid)).toEqual(['a2', 'a1', 'a3', 'a4'])
+    expect(exactSnap.truncated).toBe(false)
+
+    // Adding a 5th active item crosses scan budget -> final page limit+1 probe catches exact overflow.
+    const overflowSnap = await projectPluginWorkflowSnapshot(
+      makeSource([
+        ...activeExactFour,
+        { uid: 'a0', number: 0, status: 'working', lastActivityAt: NOW - 5_000, snoozedUntil: null }
+      ]),
+      { now: NOW, pageSize: 2, maxPagesPerBot: 2, itemLimit: 10 }
+    )
+    expect(overflowSnap.items).toHaveLength(4)
+    expect(overflowSnap.truncated).toBe(true)
+  })
+
+  it('catches listBots errors and reports partial=true with sanitized bot-records source', async () => {
+    const snap = await projectPluginWorkflowSnapshot(
+      {
+        readConfig: async () => ({ config: DEFAULT_WORKFLOW_CONFIG }),
+        listBots: () => {
+          throw new Error('corrupt registry at /private/bots.db')
+        },
+        listBotItemRecords: async () => ({ items: [] }),
+        hydrateItemViews: async () => [],
+        listBotWorkers: async () => []
+      },
+      { now: NOW }
+    )
+    expect(snap.partial).toBe(true)
+    expect(snap.items).toEqual([])
+    expect(snap.workers).toEqual([])
+    expect(snap.unavailableSources).toEqual([
+      { source: 'bot-records', targetId: null, reason: 'read_failed' }
+    ])
+    expect(JSON.stringify(snap)).not.toContain('/private/bots.db')
   })
 
   it('reports partial=true and unavailableSources on worker/item/config errors without losing healthy data', async () => {

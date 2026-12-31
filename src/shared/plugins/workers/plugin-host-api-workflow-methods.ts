@@ -2,9 +2,6 @@ import { z } from 'zod'
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 import { PANEL_ONLY, spec } from './plugin-host-method-spec'
 
-/** Release floor for host API 1.11 (`workflow:read`, `workflow.readSnapshot`). */
-export const PLUGIN_HOST_API_1_11_SINCE = '1.4.327'
-
 export const PLUGIN_WORKFLOW_SNAPSHOT_VERSION = 1 as const
 export const PLUGIN_WORKFLOW_ITEMS_LIMIT = 80
 export const PLUGIN_WORKFLOW_WORKERS_LIMIT = 80
@@ -85,7 +82,7 @@ const workflowSnapshotWorkerSchema = lazyZodSchema(() =>
 
 const workflowUnavailableSourceSchema = lazyZodSchema(() =>
   z.object({
-    source: z.enum(['bot-items', 'bot-workers', 'workflow-config']),
+    source: z.enum(['bot-records', 'bot-items', 'bot-workers', 'workflow-config']),
     targetId: z.string().max(PLUGIN_WORKFLOW_ID_MAX).nullable(),
     reason: z.string().min(1).max(PLUGIN_WORKFLOW_LABEL_MAX)
   })
@@ -118,12 +115,13 @@ export type PluginWorkflowSnapshotWorker = z.output<typeof workflowSnapshotWorke
 export type PluginWorkflowUnavailableSource = z.output<typeof workflowUnavailableSourceSchema>
 export type PluginWorkflowSnapshot = z.output<typeof workflowReadSnapshotResult>
 
-/** Panel-only read-only workflow snapshot facade; spread into PLUGIN_HOST_API. */
+/** Panel-only read-only workflow snapshot facade; spread into PLUGIN_HOST_API.
+ *  Stays on host API minor 10 (avoiding collision with upstream 1.11); plugins probe via `host.has('workflow.readSnapshot')`. */
 export const PLUGIN_WORKFLOW_METHODS_API = {
   'workflow.readSnapshot': spec({
     summary:
-      'Read-only, bounded projection of the local workflow summary, unsnoozed open bot items, and recent bot workers.',
-    since: 11,
+      'Read-only, bounded projection of the local workflow summary, unsnoozed open bot items, and recent bot workers. Probe availability with `orca.host.has("workflow.readSnapshot")`.',
+    since: 10,
     scope: 'desktop',
     capability: 'workflow:read',
     mutation: false,

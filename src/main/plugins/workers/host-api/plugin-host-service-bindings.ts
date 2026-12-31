@@ -113,9 +113,7 @@ export function bindPluginHostServices(input: {
         return new Map()
       }
     },
-    ...(delegate.readWorkflowSnapshot
-      ? { readWorkflowSnapshot: () => delegate.readWorkflowSnapshot!() }
-      : {}),
+    readWorkflowSnapshot: delegate.readWorkflowSnapshot?.bind(delegate),
     sendTerminalText: async (terminalId, action) => {
       const result = await delegate.sendTerminal(terminalId, action, { inputKind: 'driving' })
       return { accepted: result.accepted }
