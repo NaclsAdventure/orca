@@ -1,6 +1,7 @@
 import type { BotItem } from '#shared/bots/items/bot-items'
 import type { BotWorkChoices } from '#shared/bots/settings/bot-work-choices'
 import type { BotWorkerSummary } from '#shared/bots/work/bot-work-list'
+import { getCachedWorkflowConfig } from '../../workflow-config/workflow-config-store'
 
 const DISABLED_VALUES = new Set(['0', 'false', 'off'])
 
@@ -9,13 +10,16 @@ export const BOT_FOCUS_ENV = 'ORCA_BOT_FOCUS'
 export const BOT_FOCUS_NEEDS_YOU_RULE =
   '- Needs you boundary: trigger Needs you only for (1) requirement or architecture conflicts that change a contract, (2) human-only actions (login, 2FA, approval, or subjective sign-off), (3) irreversible external actions (pushing to main, publishing/releasing, or destructive operations), or (4) two consecutive failed fix attempts. Decide routine implementation details autonomously and record the choice on the item.'
 
-/** Enabled by default; set ORCA_BOT_FOCUS=0|false|off to restore global upstream behavior. */
-export function botFocusEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+/** Enabled by default; ORCA_BOT_FOCUS env overrides local workflow-config.json `botFocusEnabled`. */
+export function botFocusEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+  configEnabled: boolean | undefined = getCachedWorkflowConfig(env).botFocusEnabled
+): boolean {
   const raw = env[BOT_FOCUS_ENV]
-  if (raw === undefined) {
-    return true
+  if (raw !== undefined) {
+    return !DISABLED_VALUES.has(raw.trim().toLowerCase())
   }
-  return !DISABLED_VALUES.has(raw.trim().toLowerCase())
+  return configEnabled ?? true
 }
 
 export function botFocusCoreRules(

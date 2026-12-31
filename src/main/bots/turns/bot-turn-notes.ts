@@ -23,6 +23,7 @@ import { BOT_WORK_NOTE_TIMEOUT_MS } from '../work/bot-work-record'
 import { botSessionCliCommand } from '../chats/bot-session-cli-command'
 import { botNeedsYouInChatNote, botUnansweredQuestionNote } from './bot-unanswered-question-note'
 import { focusUnansweredNoteText } from '../focus/bot-focus-rules'
+import { readWorkflowConfig } from '../../workflow-config/workflow-config-store'
 import {
   type BotFocusHomes,
   normalizeFocusChatId,
@@ -120,6 +121,7 @@ export function createBotTurnNotes(sources: BotTurnNoteSources): BotTurnNotes {
     },
     // Like the recent chats: a failed or stalled read means no note this turn, never a held message.
     turnNote: async (sessionId, botId, message, clientMessageId, recorded) => {
+      await readWorkflowConfig()
       const audience = sources.audience(sessionId)
       const scope = botTurnScope(audience)
       const agent = sources.agent(botId, sessionId)

@@ -1,4 +1,5 @@
 import type { OrchestrationDb } from '../../db/orchestration-db'
+import { notifyWorkflowWorkerDone } from '../../../../workflow-notifications/workflow-desktop-notifier'
 import type { MessageRow, WorkerReportOutcome } from '../../db/orchestration-records'
 import { workerReportObservation } from '../reports/worker-report-observation'
 import { parsePaneKey } from '../../../../../shared/workspace-layout/stable-pane-id'
@@ -287,6 +288,14 @@ function reconcileWorkerDoneMessage(
   }
   const autoReleaseAt =
     db.terminalAutoRelease.getLiveWorkerTerminalAutoReleaseAt(dispatchId) ?? undefined
+
+  void notifyWorkflowWorkerDone({
+    dispatchId,
+    taskId,
+    title: task.display_name || task.id,
+    outcome,
+    summary: msg.subject || msg.body
+  })
 
   if (outcome === 'failed') {
     onLog(`Task ${taskId} failed by worker report`)

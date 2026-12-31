@@ -4,6 +4,7 @@ import type { OrchestrationDb } from '../../db/orchestration-db'
 import { readWorkerPresence } from '../../db/worker-presence/worker-presence-store'
 import { dispatchReportMailbox } from '../reports/dispatch-report-mailbox'
 import { escalateWorkerFailure } from '../reports/worker-failure-escalation'
+import { notifyWorkflowWorkerAlert } from '../../../../workflow-notifications/workflow-desktop-notifier'
 import {
   stopReportId,
   workerTurnStopDispatchId,
@@ -148,8 +149,17 @@ export function reportWorkerModelWait(
       },
       (handle, type) => notify(handle, type, id)
     )
+    const delivered = sent !== null || db.inbox.getMessageById(id) !== undefined
+    if (delivered && notice.kind === 'tool-quiet') {
+      void notifyWorkflowWorkerAlert({
+        dispatchId,
+        alertKind: 'tool-quiet',
+        subject,
+        summary: describeModelWait(notice, dispatch.task_id, dispatchId, toolName)
+      })
+    }
     // Already in mail from an earlier try is sent too.
-    return sent !== null || db.inbox.getMessageById(id) !== undefined
+    return delivered
   } catch (error) {
     console.warn(
       '[orchestration] failed to report a worker waiting on its model',

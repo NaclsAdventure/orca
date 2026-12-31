@@ -44,6 +44,11 @@ import { botBackgroundCompletionStartsTurn } from '../runs/bot-background-comple
 import { teamSharingOn } from '../team-share/team-sharing-switch'
 import { windowsSandboxCliEscalationRule } from '../../../shared/cli/windows-sandbox-cli-escalation'
 import { BOT_ORCA_CLI, botOrcaCliCommand, type BotSessionPlace } from './bot-orca-cli-command'
+import { formatWorkflowConfigPreambleSection } from '#shared/workflow-config/workflow-config-contract'
+import {
+  getCachedWorkflowConfig,
+  readWorkflowConfig
+} from '../../workflow-config/workflow-config-store'
 import { botFocusCoreRules, botFocusEnabled } from '../focus/bot-focus-rules'
 
 // Bounded to the notes: a checkout left under memory/ made a recursive grep crawl for an hour.
@@ -100,7 +105,8 @@ const botCoreRules = (
   hasWakeConnection: boolean,
   { codeWork, questions }: BotWorkChoiceTexts,
   questionsMode: BotWorkChoices['questions'],
-  focusEnabled: boolean
+  focusEnabled: boolean,
+  localWorkflowRules: string | null
 ): string[] => [
   // A bot's home is on this computer, so its agent's shell is native Windows here.
   ...(process.platform === 'win32'
@@ -123,6 +129,7 @@ const botCoreRules = (
   codeWork.pullRequests,
   `- Cross-bot: check \`orca bot list\` for work outside your purpose (before asking which project) or \`@\`-mentions (\`orca orchestration send --to bot:<name> --type question|handoff\`, or \`reply --id <msg>\`). Status never wakes: ${questions.status} (send a handoff if the other bot must act). Answer agent mail with only what it asks (no thanks/acks).`,
   SAVE_WORK_CHOICE_RULE,
+  ...(localWorkflowRules ? [localWorkflowRules] : []),
   '- "[Orca rules update]" replaces your name and everything before SOUL.md here; never SOUL.md, MEMORY.md or the current request.'
 ]
 
@@ -236,8 +243,10 @@ function cachedBotRulesSections(
     bot !== null &&
     botSlackApps({ slack: bot.slack ?? null, slackApps: bot.slackApps }).length > 0
   const choices = bot?.choices ?? BOT_WORK_CHOICE_DEFAULTS
-  const focusEnabled = botFocusEnabled()
-  const key = `${agent}:${sharing ? 1 : 0}:${slackQuestionCards ? 1 : 0}:${hasWakeConnection ? 1 : 0}:${choices.codeWork}:${choices.questions}:${focusEnabled ? 1 : 0}:${cli}`
+  const workflowConfig = getCachedWorkflowConfig()
+  const focusEnabled = botFocusEnabled(process.env, workflowConfig.botFocusEnabled)
+  const localWorkflowRules = formatWorkflowConfigPreambleSection(workflowConfig)
+  const key = `${agent}:${sharing ? 1 : 0}:${slackQuestionCards ? 1 : 0}:${hasWakeConnection ? 1 : 0}:${choices.codeWork}:${choices.questions}:${focusEnabled ? 1 : 0}:${cli}:${localWorkflowRules ?? ''}`
   const cached = botRulesByKey.get(key)
   if (cached) {
     return cached
@@ -245,7 +254,7 @@ function cachedBotRulesSections(
   const texts = botWorkChoiceTexts(choices)
   const delegation = texts.codeWork.rule(agent)
   const identity = `## Who you act as\n\n${whoYouActAs(hasWakeConnection).join('\n')}`
-  const rules = `## Core rules\n\n${botCoreRules(agent, sharing, slackQuestionCards, hasWakeConnection, texts, choices.questions, focusEnabled).join('\n')}`
+  const rules = `## Core rules\n\n${botCoreRules(agent, sharing, slackQuestionCards, hasWakeConnection, texts, choices.questions, focusEnabled, localWorkflowRules).join('\n')}`
   const guides = `## On-demand guides\n\n${botGuides(texts).join('\n')}`
   const alias = botCliAlias(cli)
   const block = [...(alias ? [alias] : []), delegation, identity, rules, guides].join('\n\n')
@@ -308,7 +317,7 @@ async function readBotPreamble(
   onRead?: (files: BotHomeFiles, block: string) => void,
   cliCommand?: string
 ): Promise<string> {
-  const files = await readBotHomeFiles(fs, folder)
+  const [files] = await Promise.all([readBotHomeFiles(fs, folder), readWorkflowConfig()])
   const block = botRulesBlock(bot.agent, bot, bot.chatApps, cliCommand)
   onRead?.(files, block)
   return buildBotPreamble({ name: bot.name, agent: bot.agent, ...files }, block)

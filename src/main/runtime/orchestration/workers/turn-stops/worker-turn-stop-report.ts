@@ -8,6 +8,7 @@ import type {
   RemoteDispatchAttachmentRow
 } from '../../db/orchestration-records'
 import { escalateWorkerFailure } from '../reports/worker-failure-escalation'
+import { notifyWorkflowWorkerAlert } from '../../../../workflow-notifications/workflow-desktop-notifier'
 import { runLifecycleWriteTransaction } from '../../db/lifecycle-write-transaction-runner'
 import type { WorkerApprovalPayload } from '../../../../../shared/orchestration/approvals/worker-approval-payload'
 import { recordRemoteQuotaReceipt, relayWorkerReport } from './worker-stop-report-relay'
@@ -258,6 +259,20 @@ export function sendWorkerReport(
     }
   }
   deps.usageLimitStall?.reported(dispatchId, sent ? stop.requestError?.facts : undefined)
+  if (
+    sent &&
+    (stop.reason === 'finished' ||
+      stop.reason === 'errored' ||
+      stop.reason === 'exited' ||
+      stop.reason === 'lost')
+  ) {
+    void notifyWorkflowWorkerAlert({
+      dispatchId,
+      alertKind: stop.reason,
+      subject: describeStopSubject(stop),
+      summary: stop.cause || stop.lastOutput || describeStopSubject(stop)
+    })
+  }
   return sent
 }
 

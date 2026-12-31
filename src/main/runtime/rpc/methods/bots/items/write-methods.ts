@@ -16,6 +16,8 @@ import { defineMethod, type RpcContext } from '../../../core'
 import { addItem } from './items-add'
 import { admitBotItemFiles } from './bot-files'
 import { BotItemError } from '../../../../../bots/items/bot-item-error'
+import { folderWorkspaceKey } from '#shared/workspace/identity/workspace-scope'
+import { notifyWorkflowNeedsYou } from '../../../../../workflow-notifications/workflow-desktop-notifier'
 import { closeFinishedBotChat } from '../../../../../bots/chats/bot-finished-chat-close'
 import {
   assertBotItemSetInput,
@@ -60,6 +62,35 @@ const ADD = defineMethod({
   params: BotItemsAdd,
   handler: addItem
 })
+
+function maybeNotifyNeedsYouTransition(
+  context: RpcContext,
+  fallbackBot: { id: string; name: string; folderWorkspaceId: string },
+  ownerBotId: string,
+  item: { uid: string; number: number; title: string; lastEventId: string },
+  status: string | undefined,
+  unchanged: boolean,
+  wrote: boolean,
+  comment: string | undefined,
+  ask: { questions?: readonly { prompt?: string }[] } | undefined
+): void {
+  if (status !== 'needs_you' || (unchanged && !wrote)) {
+    return
+  }
+  const ownerBot =
+    context.runtime.parts.bots.records.list().find((entry) => entry.id === ownerBotId) ??
+    fallbackBot
+  void notifyWorkflowNeedsYou({
+    botId: ownerBot.id,
+    botName: ownerBot.name,
+    homeWorkspaceKey: folderWorkspaceKey(ownerBot.folderWorkspaceId),
+    itemUid: item.uid,
+    itemNumber: item.number,
+    itemTitle: item.title,
+    questionSummary: ask?.questions?.[0]?.prompt ?? comment ?? null,
+    eventKey: item.lastEventId
+  })
+}
 
 const SET = defineMethod({
   name: 'bots.items.set',
@@ -161,6 +192,17 @@ const SET = defineMethod({
       )
     }
     const wrote = outcome.asked || Boolean(comment?.trim()) || ask !== undefined
+    maybeNotifyNeedsYouTransition(
+      context,
+      writer.bot,
+      item.ownerBotId,
+      result.item,
+      status,
+      Boolean(outcome.unchanged),
+      wrote,
+      comment,
+      ask
+    )
     return status === 'needs_you'
       ? withNeedsYouTip(context, writer, result, { comment, ask, wrote })
       : result
