@@ -228,8 +228,19 @@ type BotRulesSections = Readonly<{
   block: string
 }>
 
+type CachedBotRulesEntry = Readonly<{
+  localRules: string
+  sections: BotRulesSections
+}>
+
 // Shared build-owned rules only: never key or store per-bot chat app lists here.
-const botRulesByKey = new Map<string, BotRulesSections>()
+// Single slot per base key so hot-reloading local workflow rules overwrites in place instead of leaking.
+const botRulesByKey = new Map<string, CachedBotRulesEntry>()
+
+/** Test helper: number of cached base-key slots currently held for bot preamble sections. */
+export function botRulesCacheSizeForTests(): number {
+  return botRulesByKey.size
+}
 
 function cachedBotRulesSections(
   agent: BotAgent,
@@ -246,10 +257,11 @@ function cachedBotRulesSections(
   const workflowConfig = getCachedWorkflowConfig()
   const focusEnabled = botFocusEnabled(process.env, workflowConfig.botFocusEnabled)
   const localWorkflowRules = formatWorkflowConfigPreambleSection(workflowConfig)
-  const key = `${agent}:${sharing ? 1 : 0}:${slackQuestionCards ? 1 : 0}:${hasWakeConnection ? 1 : 0}:${choices.codeWork}:${choices.questions}:${focusEnabled ? 1 : 0}:${cli}:${localWorkflowRules ?? ''}`
+  const localRulesKey = localWorkflowRules ?? ''
+  const key = `${agent}:${sharing ? 1 : 0}:${slackQuestionCards ? 1 : 0}:${hasWakeConnection ? 1 : 0}:${choices.codeWork}:${choices.questions}:${focusEnabled ? 1 : 0}:${cli}`
   const cached = botRulesByKey.get(key)
-  if (cached) {
-    return cached
+  if (cached && cached.localRules === localRulesKey) {
+    return cached.sections
   }
   const texts = botWorkChoiceTexts(choices)
   const delegation = texts.codeWork.rule(agent)
@@ -259,7 +271,7 @@ function cachedBotRulesSections(
   const alias = botCliAlias(cli)
   const block = [...(alias ? [alias] : []), delegation, identity, rules, guides].join('\n\n')
   const sections = Object.freeze({ delegation, identity, rules, guides, block })
-  botRulesByKey.set(key, sections)
+  botRulesByKey.set(key, { localRules: localRulesKey, sections })
   return sections
 }
 

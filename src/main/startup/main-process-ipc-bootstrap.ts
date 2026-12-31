@@ -2,6 +2,8 @@ import { ipcMain } from 'electron'
 import { logStartupMilestone } from '../diagnostics/startup-diagnostics'
 import { mainProcessState as state } from './main-process-state'
 import { parseOpenInMainWindowRequest } from '../../shared/window-ownership/main-window-view-request'
+import { folderWorkspaceKey } from '#shared/workspace/identity/workspace-scope'
+import { botOfSession } from '../bots/chats/bot-session-tabs'
 import { registerDesktopCoreOwnerIpcHandlers } from '../ipc/desktop-core-owner-setting-ipc'
 import { registerReviewBridgeIpcHandlers } from '../review-bridge/review-note-bridge-ipc'
 import { registerWorkflowBoardIpcHandlers } from '../workflow-board/workflow-board-ipc'
@@ -15,6 +17,7 @@ import {
   quitAfterRendererStoppedAllSessions
 } from './main-window/main-window-actions'
 import {
+  getStructuredAgentSessionHost,
   onStructuredAgentSessionsHeldChanged,
   structuredAgentSessionsHeld
 } from '../native-chat/agent-session-wire/host/structured-agent-session-registry'
@@ -24,7 +27,49 @@ export function registerMainProcessIpcHandlers(): void {
   registerDesktopCoreOwnerIpcHandlers()
   registerReviewBridgeIpcHandlers(() => state.core.runtime, isFullTrustRendererSender)
   registerWorkflowBoardIpcHandlers(() => state.core.runtime, isFullTrustRendererSender)
-  installElectronWorkflowNotificationSink()
+  installElectronWorkflowNotificationSink({
+    openWorkflowBoard: () => openAppViewInMainWindow({ view: 'workflow' }),
+    lookup: {
+      findLinkedBotItem: async (dispatchId) => {
+        const runtime = state.core.runtime
+        const store = runtime?.parts.bots.botItems.openedStore()
+        if (!runtime || !store) {
+          return null
+        }
+        for (const bot of runtime.parts.bots.records.list()) {
+          const listed = await store
+            .list({
+              botId: bot.id,
+              statuses: ['needs_you', 'working', 'waiting', 'planned'],
+              link: { kind: 'dispatch', ref: dispatchId },
+              limit: 1
+            })
+            .catch(() => null)
+          const item = listed?.items[0]
+          if (item) {
+            return {
+              botId: bot.id,
+              homeWorkspaceKey: folderWorkspaceKey(bot.folderWorkspaceId),
+              itemUid: item.uid
+            }
+          }
+        }
+        return null
+      },
+      findBotForSession: (sessionId) => {
+        const runtime = state.core.runtime
+        if (!runtime) {
+          return null
+        }
+        const found =
+          botOfSession(runtime.parts.bots.records, sessionId, getStructuredAgentSessionHost()) ??
+          runtime.parts.bots.records.list().find((bot) => bot.chatSessionId === sessionId)
+        return found
+          ? { botId: found.id, homeWorkspaceKey: folderWorkspaceKey(found.folderWorkspaceId) }
+          : null
+      }
+    }
+  })
   ipcMain.handle('app:awaitFirstWindowStartupServices', async () => {
     await Promise.all([
       state.firstWindowStartupServicesReady,

@@ -35,6 +35,19 @@ const EMPTY_SNAPSHOT: WorkflowBoardSnapshot = {
   }
 }
 
+// Keep try/finally outside the React component so React Compiler compiles WorkflowBoardPage with zero bailouts.
+async function runWithBusy(
+  setBusy: (busy: boolean) => void,
+  task: () => Promise<void>
+): Promise<void> {
+  setBusy(true)
+  try {
+    await task()
+  } finally {
+    setBusy(false)
+  }
+}
+
 export default function WorkflowBoardPage(): React.JSX.Element {
   const t = useTranslate()
   const viewActive = useAppStateViewActive()
@@ -53,19 +66,16 @@ export default function WorkflowBoardPage(): React.JSX.Element {
       setLoading(false)
       return
     }
-    setLoading(true)
-    try {
-      const next = await api.getSnapshot()
-      setSnapshot(next)
-      setDraftConfig((prev) => (editingConfig ? prev : next.config.rawText))
-    } catch {
-      toast.error(
-        t('components.workflowBoard.loadFailed', 'Could not load workflow board snapshot.')
-      )
-    } finally {
-      setLoading(false)
-    }
-  }, [editingConfig, t])
+    await runWithBusy(setLoading, async () => {
+      try {
+        setSnapshot(await api.getSnapshot())
+      } catch {
+        toast.error(
+          t('components.workflowBoard.loadFailed', 'Could not load workflow board snapshot.')
+        )
+      }
+    })
+  }, [t])
 
   useEffect(() => {
     void refresh()
@@ -81,8 +91,7 @@ export default function WorkflowBoardPage(): React.JSX.Element {
     if (!api) {
       return
     }
-    setSavingConfig(true)
-    try {
+    await runWithBusy(setSavingConfig, async () => {
       const res = await api.initConfig()
       if (!res.ok) {
         toast.error(res.error)
@@ -92,9 +101,7 @@ export default function WorkflowBoardPage(): React.JSX.Element {
       setEditingConfig(true)
       toast.success(t('components.workflowBoard.configInitialized', 'Workflow config initialized.'))
       await refresh()
-    } finally {
-      setSavingConfig(false)
-    }
+    })
   }
 
   const handleSaveConfig = async (): Promise<void> => {
@@ -102,21 +109,19 @@ export default function WorkflowBoardPage(): React.JSX.Element {
     if (!api) {
       return
     }
-    setSavingConfig(true)
-    try {
+    await runWithBusy(setSavingConfig, async () => {
       const res = await api.saveConfig(draftConfig)
       if (!res.ok) {
         toast.error(res.error)
         return
       }
+      setDraftConfig(res.state.rawText)
       setEditingConfig(false)
       toast.success(
         t('components.workflowBoard.configSaved', 'Workflow config saved and reloaded.')
       )
       await refresh()
-    } finally {
-      setSavingConfig(false)
-    }
+    })
   }
 
   const openItem = (botId: string, uid: string): void => {

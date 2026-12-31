@@ -7,8 +7,12 @@ import type {
   DispatchContextRow,
   RemoteDispatchAttachmentRow
 } from '../../db/orchestration-records'
+import { parseOrcaSessionAddress } from '#shared/agent-session/identity/orca-session-address'
 import { escalateWorkerFailure } from '../reports/worker-failure-escalation'
-import { notifyWorkflowWorkerAlert } from '../../../../workflow-notifications/workflow-desktop-notifier'
+import {
+  buildDispatchSessionClickTarget,
+  notifyWorkflowWorkerAlert
+} from '../../../../workflow-notifications/workflow-desktop-notifier'
 import { runLifecycleWriteTransaction } from '../../db/lifecycle-write-transaction-runner'
 import type { WorkerApprovalPayload } from '../../../../../shared/orchestration/approvals/worker-approval-payload'
 import { recordRemoteQuotaReceipt, relayWorkerReport } from './worker-stop-report-relay'
@@ -266,11 +270,19 @@ export function sendWorkerReport(
       stop.reason === 'exited' ||
       stop.reason === 'lost')
   ) {
+    const coordinatorSessionId =
+      target.kind === 'local'
+        ? (target.dispatch.creator_orca_session_id ??
+          parseOrcaSessionAddress(dispatchReportMailbox(db, target.dispatch)) ??
+          undefined)
+        : undefined
     void notifyWorkflowWorkerAlert({
       dispatchId,
       alertKind: stop.reason,
+      eventId: id,
       subject: describeStopSubject(stop),
-      summary: stop.cause || stop.lastOutput || describeStopSubject(stop)
+      summary: stop.cause || stop.lastOutput || describeStopSubject(stop),
+      target: buildDispatchSessionClickTarget(dispatchId, coordinatorSessionId)
     })
   }
   return sent

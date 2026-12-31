@@ -9,7 +9,20 @@ const WORKER_ALERT_COOLDOWN_MS = 60_000
 export type WorkflowNotificationClickTarget =
   | { kind: 'bot-item'; botId: string; homeWorkspaceKey: string; itemUid: string }
   | { kind: 'bot-chat'; botId: string; homeWorkspaceKey: string; sessionId: string }
+  | { kind: 'dispatch-session'; dispatchId: string; sessionId?: string }
   | { kind: 'workflow-board' }
+
+export type ResolvedWorkflowClickAction =
+  | { kind: 'bot-item'; botId: string; homeWorkspaceKey: string; itemUid: string }
+  | { kind: 'bot-chat'; botId: string; homeWorkspaceKey: string; sessionId: string }
+  | { kind: 'workflow-board' }
+
+export type WorkflowClickLookup = {
+  findLinkedBotItem: (
+    dispatchId: string
+  ) => Promise<{ botId: string; homeWorkspaceKey: string; itemUid: string } | null>
+  findBotForSession: (sessionId: string) => { botId: string; homeWorkspaceKey: string } | null
+}
 
 export type WorkflowNotificationPayload = {
   kind: 'needs_you' | 'worker_done' | 'worker_failed' | 'worker_alert'
@@ -38,6 +51,42 @@ export function registerWorkflowNotificationSink(sink: WorkflowNotificationSink 
 
 export function resetWorkflowNotificationDedupeForTests(): void {
   recentByDedupeKey.clear()
+}
+
+export function buildDispatchSessionClickTarget(
+  dispatchId: string,
+  sessionId?: string | null
+): WorkflowNotificationClickTarget {
+  return {
+    kind: 'dispatch-session',
+    dispatchId,
+    ...(sessionId ? { sessionId } : {})
+  }
+}
+
+/** Resolve a notification click target to a concrete Bot Item, Bot Chat, or fallback Workflow Board view. */
+export async function resolveWorkflowClickAction(
+  target: WorkflowNotificationClickTarget,
+  lookup: WorkflowClickLookup
+): Promise<ResolvedWorkflowClickAction> {
+  if (
+    target.kind === 'bot-item' ||
+    target.kind === 'bot-chat' ||
+    target.kind === 'workflow-board'
+  ) {
+    return target
+  }
+  const linked = await lookup.findLinkedBotItem(target.dispatchId).catch(() => null)
+  if (linked) {
+    return { kind: 'bot-item', ...linked }
+  }
+  if (target.sessionId) {
+    const bot = lookup.findBotForSession(target.sessionId)
+    if (bot) {
+      return { kind: 'bot-chat', ...bot, sessionId: target.sessionId }
+    }
+  }
+  return { kind: 'workflow-board' }
 }
 
 function clipText(raw: string | null | undefined, maxChars: number): string {
@@ -145,6 +194,7 @@ export function notifyWorkflowWorkerDone(
     taskId: string
     title: string
     outcome: 'succeeded' | 'failed'
+    eventId?: string
     summary?: string | null
     target?: WorkflowNotificationClickTarget
   },
@@ -159,8 +209,8 @@ export function notifyWorkflowWorkerDone(
       kind,
       title,
       body,
-      dedupeKey: `worker_done:${input.dispatchId}:${input.outcome}`,
-      target: input.target ?? { kind: 'workflow-board' }
+      dedupeKey: `worker_done:${input.dispatchId}:${input.outcome}:${input.eventId ?? ''}`,
+      target: input.target ?? { kind: 'dispatch-session', dispatchId: input.dispatchId }
     },
     WORKER_DONE_COOLDOWN_MS,
     deps
@@ -172,6 +222,7 @@ export function notifyWorkflowWorkerAlert(
     dispatchId: string
     alertKind: string
     subject: string
+    eventId?: string
     summary?: string | null
     target?: WorkflowNotificationClickTarget
   },
@@ -184,8 +235,8 @@ export function notifyWorkflowWorkerAlert(
       kind: 'worker_alert',
       title,
       body,
-      dedupeKey: `worker_alert:${input.dispatchId}:${input.alertKind}`,
-      target: input.target ?? { kind: 'workflow-board' }
+      dedupeKey: `worker_alert:${input.dispatchId}:${input.alertKind}:${input.eventId ?? ''}`,
+      target: input.target ?? { kind: 'dispatch-session', dispatchId: input.dispatchId }
     },
     WORKER_ALERT_COOLDOWN_MS,
     deps

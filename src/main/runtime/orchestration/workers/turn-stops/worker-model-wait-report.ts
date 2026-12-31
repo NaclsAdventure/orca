@@ -3,8 +3,12 @@ import { boundProgressNote } from '../../../rpc/methods/orchestration/messaging/
 import type { OrchestrationDb } from '../../db/orchestration-db'
 import { readWorkerPresence } from '../../db/worker-presence/worker-presence-store'
 import { dispatchReportMailbox } from '../reports/dispatch-report-mailbox'
+import { parseOrcaSessionAddress } from '#shared/agent-session/identity/orca-session-address'
 import { escalateWorkerFailure } from '../reports/worker-failure-escalation'
-import { notifyWorkflowWorkerAlert } from '../../../../workflow-notifications/workflow-desktop-notifier'
+import {
+  buildDispatchSessionClickTarget,
+  notifyWorkflowWorkerAlert
+} from '../../../../workflow-notifications/workflow-desktop-notifier'
 import {
   stopReportId,
   workerTurnStopDispatchId,
@@ -151,11 +155,17 @@ export function reportWorkerModelWait(
     )
     const delivered = sent !== null || db.inbox.getMessageById(id) !== undefined
     if (delivered && notice.kind === 'tool-quiet') {
+      const coordinatorSessionId =
+        dispatch.creator_orca_session_id ??
+        parseOrcaSessionAddress(dispatchReportMailbox(db, dispatch)) ??
+        undefined
       void notifyWorkflowWorkerAlert({
         dispatchId,
         alertKind: 'tool-quiet',
+        eventId: id,
         subject,
-        summary: describeModelWait(notice, dispatch.task_id, dispatchId, toolName)
+        summary: describeModelWait(notice, dispatch.task_id, dispatchId, toolName),
+        target: buildDispatchSessionClickTarget(dispatchId, coordinatorSessionId)
       })
     }
     // Already in mail from an earlier try is sent too.

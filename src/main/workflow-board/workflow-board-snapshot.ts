@@ -121,7 +121,7 @@ export async function collectWorkflowBoardSnapshot(
             workspace: worker.workspace,
             botId: bot.id,
             botName: bot.name,
-            itemNumber: itemByDispatch.get(worker.dispatchId) ?? null,
+            itemNumber: null,
             startedAt: worker.startedAt,
             progressNote: worker.progressNote ?? null
           })
@@ -132,11 +132,9 @@ export async function collectWorkflowBoardSnapshot(
     })
   )
 
-  // Patch item numbers for dispatches discovered across bots and sort deterministically.
+  // Associate linked item numbers once after all bots' items and workers have been collected.
   for (const worker of workersByDispatch.values()) {
-    if (worker.itemNumber === null) {
-      worker.itemNumber = itemByDispatch.get(worker.dispatchId) ?? null
-    }
+    worker.itemNumber = itemByDispatch.get(worker.dispatchId) ?? null
   }
 
   needsYou.sort((a, b) => a.lastActivityAt - b.lastActivityAt || a.number - b.number)

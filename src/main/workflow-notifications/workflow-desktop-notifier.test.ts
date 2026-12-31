@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { DEFAULT_WORKFLOW_CONFIG } from '#shared/workflow-config/workflow-config-contract'
 import {
+  buildDispatchSessionClickTarget,
   notifyWorkflowNeedsYou,
   notifyWorkflowWorkerAlert,
   notifyWorkflowWorkerDone,
   resetWorkflowNotificationDedupeForTests,
+  resolveWorkflowClickAction,
   type WorkflowNotificationPayload
 } from './workflow-desktop-notifier'
 
@@ -149,5 +151,99 @@ describe('workflow desktop notifier', () => {
         { readConfig: async () => DEFAULT_WORKFLOW_CONFIG, sink: null }
       )
     ).toBe(false)
+  })
+
+  it('routes worker notification clicks to linked Bot Item, then coordinator Bot Chat, then Workflow Board fallback', async () => {
+    const target = buildDispatchSessionClickTarget('ctx_10', 'session-coord')
+
+    const toItem = await resolveWorkflowClickAction(target, {
+      findLinkedBotItem: async () => ({
+        botId: 'bot-1',
+        homeWorkspaceKey: 'folder:bot-1',
+        itemUid: 'item-uid-10'
+      }),
+      findBotForSession: () => ({ botId: 'bot-1', homeWorkspaceKey: 'folder:bot-1' })
+    })
+    expect(toItem).toEqual({
+      kind: 'bot-item',
+      botId: 'bot-1',
+      homeWorkspaceKey: 'folder:bot-1',
+      itemUid: 'item-uid-10'
+    })
+
+    const toChat = await resolveWorkflowClickAction(target, {
+      findLinkedBotItem: async () => null,
+      findBotForSession: (sid) =>
+        sid === 'session-coord' ? { botId: 'bot-2', homeWorkspaceKey: 'folder:bot-2' } : null
+    })
+    expect(toChat).toEqual({
+      kind: 'bot-chat',
+      botId: 'bot-2',
+      homeWorkspaceKey: 'folder:bot-2',
+      sessionId: 'session-coord'
+    })
+
+    const fallback = await resolveWorkflowClickAction(target, {
+      findLinkedBotItem: async () => null,
+      findBotForSession: () => null
+    })
+    expect(fallback).toEqual({ kind: 'workflow-board' })
+  })
+
+  it('includes eventId in worker dedupe keys so distinct reports on the same dispatch within 60s are not swallowed', async () => {
+    const sent: WorkflowNotificationPayload[] = []
+    let nowMs = 2_000_000
+    const deps = {
+      readConfig: async () => DEFAULT_WORKFLOW_CONFIG,
+      now: () => nowMs,
+      sink: (payload: WorkflowNotificationPayload) => {
+        sent.push(payload)
+      }
+    }
+
+    expect(
+      await notifyWorkflowWorkerDone(
+        {
+          dispatchId: 'ctx_repeat',
+          taskId: 'task_1',
+          title: 'First report',
+          outcome: 'succeeded',
+          eventId: 'msg_1'
+        },
+        deps
+      )
+    ).toBe(true)
+
+    // Same eventId within cooldown is deduplicated.
+    nowMs += 5_000
+    expect(
+      await notifyWorkflowWorkerDone(
+        {
+          dispatchId: 'ctx_repeat',
+          taskId: 'task_1',
+          title: 'Duplicate delivery of msg_1',
+          outcome: 'succeeded',
+          eventId: 'msg_1'
+        },
+        deps
+      )
+    ).toBe(false)
+
+    // Distinct eventId on same dispatch + same outcome within 60s is NOT swallowed.
+    nowMs += 5_000
+    expect(
+      await notifyWorkflowWorkerDone(
+        {
+          dispatchId: 'ctx_repeat',
+          taskId: 'task_1',
+          title: 'Second report',
+          outcome: 'succeeded',
+          eventId: 'msg_2'
+        },
+        deps
+      )
+    ).toBe(true)
+
+    expect(sent).toHaveLength(2)
   })
 })

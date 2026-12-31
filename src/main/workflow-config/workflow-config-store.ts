@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { errorMessage } from '#shared/errors/error-message'
@@ -20,6 +21,19 @@ type CachedEntry = {
 }
 
 const cacheByPath = new Map<string, CachedEntry>()
+const writeChainByPath = new Map<string, Promise<unknown>>()
+
+function serializeWriteForPath<T>(configPath: string, task: () => Promise<T>): Promise<T> {
+  const prev = writeChainByPath.get(configPath) ?? Promise.resolve()
+  const next = prev.catch(() => undefined).then(task)
+  const tracked = next.finally(() => {
+    if (writeChainByPath.get(configPath) === tracked) {
+      writeChainByPath.delete(configPath)
+    }
+  })
+  writeChainByPath.set(configPath, tracked)
+  return next
+}
 
 export function resolveWorkflowConfigPath(env: NodeJS.ProcessEnv = process.env): string {
   const override = env[WORKFLOW_CONFIG_ENV]?.trim()
@@ -112,28 +126,40 @@ export async function saveWorkflowConfigText(
   }
   const configPath = resolveWorkflowConfigPath(env)
   const normalized = `${JSON.stringify(JSON.parse(rawText), null, 2)}\n`
-  try {
-    await mkdir(dirname(configPath), { recursive: true })
-    const temp = `${configPath}.${process.pid}.${Date.now()}.tmp`
-    await writeFile(temp, normalized, 'utf8')
-    await rename(temp, configPath)
-    cacheByPath.delete(configPath)
-    const state = await readWorkflowConfig(env)
-    return { ok: true, state }
-  } catch (error) {
-    return { ok: false, error: `Failed to save workflow config: ${errorMessage(error)}` }
-  }
+  return serializeWriteForPath(configPath, async () => {
+    const temp = `${configPath}.${process.pid}.${randomUUID()}.tmp`
+    try {
+      await mkdir(dirname(configPath), { recursive: true })
+      await writeFile(temp, normalized, 'utf8')
+      await rename(temp, configPath)
+      cacheByPath.delete(configPath)
+      const state = await readWorkflowConfig(env)
+      return { ok: true, state }
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => {})
+      return { ok: false, error: `Failed to save workflow config: ${errorMessage(error)}` }
+    }
+  })
 }
 
-/** Initialize a clean generic sample `~/.orca/workflow-config.json` if absent; otherwise return current state. */
+/** Atomically create a sample `~/.orca/workflow-config.json` only if absent (`wx`), never clobbering concurrent saves. */
 export async function initSampleWorkflowConfig(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<WorkflowConfigSaveResult> {
-  const current = await readWorkflowConfig(env)
-  if (current.exists) {
-    return { ok: true, state: current }
+  const configPath = resolveWorkflowConfigPath(env)
+  const sampleText = `${JSON.stringify(SAMPLE_WORKFLOW_CONFIG, null, 2)}\n`
+  try {
+    await mkdir(dirname(configPath), { recursive: true })
+    await writeFile(configPath, sampleText, { encoding: 'utf8', flag: 'wx' })
+    cacheByPath.delete(configPath)
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error ? error.code : undefined
+    if (code !== 'EEXIST') {
+      return { ok: false, error: `Failed to initialize workflow config: ${errorMessage(error)}` }
+    }
   }
-  return saveWorkflowConfigText(`${JSON.stringify(SAMPLE_WORKFLOW_CONFIG, null, 2)}\n`, env)
+  const state = await readWorkflowConfig(env)
+  return { ok: true, state }
 }
 
 export function resetWorkflowConfigCacheForTests(): void {

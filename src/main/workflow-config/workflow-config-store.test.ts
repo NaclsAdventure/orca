@@ -7,6 +7,7 @@ import {
   formatWorkflowConfigPreambleSection
 } from '#shared/workflow-config/workflow-config-contract'
 import { botFocusEnabled, BOT_FOCUS_ENV } from '../bots/focus/bot-focus-rules'
+import { botRulesBlock, botRulesCacheSizeForTests } from '../bots/turns/bot-preamble'
 import {
   getCachedWorkflowConfig,
   initSampleWorkflowConfig,
@@ -90,5 +91,56 @@ describe('workflow-config store', () => {
     expect(botFocusEnabled({}, true)).toBe(true)
     expect(botFocusEnabled({ [BOT_FOCUS_ENV]: '1' }, false)).toBe(true)
     expect(botFocusEnabled({ [BOT_FOCUS_ENV]: '0' }, true)).toBe(false)
+  })
+
+  it('overwrites the preamble cache slot in place on hot-reloaded local rules without growing cache size', async () => {
+    const prevEnv = process.env[WORKFLOW_CONFIG_ENV]
+    process.env[WORKFLOW_CONFIG_ENV] = configPath
+    try {
+      await saveWorkflowConfigText(JSON.stringify({ extraRules: ['Rule v1'] }))
+      const first = botRulesBlock('claude')
+      expect(first).toContain('Local rule: Rule v1')
+      const baseSize = botRulesCacheSizeForTests()
+
+      for (let i = 2; i <= 6; i += 1) {
+        await saveWorkflowConfigText(JSON.stringify({ extraRules: [`Rule v${i}`] }))
+        const block = botRulesBlock('claude')
+        expect(block).toContain(`Local rule: Rule v${i}`)
+        expect(block).not.toContain(`Local rule: Rule v${i - 1}`)
+      }
+      expect(botRulesCacheSizeForTests()).toBe(baseSize)
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env[WORKFLOW_CONFIG_ENV]
+      } else {
+        process.env[WORKFLOW_CONFIG_ENV] = prevEnv
+      }
+      resetWorkflowConfigCacheForTests()
+    }
+  })
+
+  it('uses exclusive creation on init and unique temp files on concurrent saves without clobbering', async () => {
+    const env = { [WORKFLOW_CONFIG_ENV]: configPath }
+    const custom = JSON.stringify({ extraRules: ['Custom user rule'] })
+    const saved = await saveWorkflowConfigText(custom, env)
+    expect(saved.ok).toBe(true)
+
+    // Exclusive init (`wx`) sees EEXIST and returns the existing custom config intact.
+    const initAfterSave = await initSampleWorkflowConfig(env)
+    expect(initAfterSave.ok).toBe(true)
+    if (initAfterSave.ok) {
+      expect(initAfterSave.state.config.extraRules).toEqual(['Custom user rule'])
+    }
+
+    // Concurrent saves use unique random temp filenames and never collide on temp path.
+    const concurrent = await Promise.all([
+      saveWorkflowConfigText(JSON.stringify({ extraRules: ['Concurrent A'] }), env),
+      saveWorkflowConfigText(JSON.stringify({ extraRules: ['Concurrent B'] }), env),
+      saveWorkflowConfigText(JSON.stringify({ extraRules: ['Concurrent C'] }), env)
+    ])
+    expect(concurrent.every((res) => res.ok)).toBe(true)
+    const finalState = await readWorkflowConfig(env)
+    expect(finalState.error).toBeUndefined()
+    expect(finalState.config.extraRules).toHaveLength(1)
   })
 })
